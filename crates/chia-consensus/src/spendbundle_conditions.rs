@@ -310,7 +310,7 @@ mod tests {
         });
         let program = solution_generator(program_spends).expect("solution_generator failed");
         let blocks: &[&[u8]] = &[];
-        let (_, block_conds) = run_block_generator2(
+        let block_conds = run_block_generator2(
             program.as_slice(),
             blocks,
             11_000_000_000,
@@ -542,7 +542,7 @@ mod tests {
             } else {
                 run_block_generator2
             };
-            let (a, conditions) = run(
+            let conditions = run(
                 &generator,
                 block_refs,
                 11_000_000_000,
@@ -552,8 +552,8 @@ mod tests {
                 &TEST_CONSTANTS,
             )
             .unwrap();
-            assert_eq!(conditions.peak_atoms, a.peak_atom_count() as u32);
-            assert_eq!(conditions.peak_pairs, a.peak_pair_count() as u32);
+            assert!(conditions.peak_atoms >= conditions.num_atoms);
+            assert!(conditions.peak_pairs >= conditions.num_pairs);
         }
     }
 
@@ -682,7 +682,7 @@ mod tests {
                 .map(|cs| (cs.coin, &cs.puzzle_reveal, &cs.solution)),
         )
         .unwrap();
-        let (a, conditions) = run_block_generator2::<&[u8], _>(
+        let conditions = run_block_generator2::<&[u8], _>(
             &generator,
             [],
             u64::MAX,
@@ -692,7 +692,6 @@ mod tests {
             &TEST_CONSTANTS,
         )
         .unwrap();
-        drop(a);
         let second = conditions
             .spends
             .iter()
@@ -942,10 +941,10 @@ mod tests {
                 &TEST_CONSTANTS,
             );
             match &block_conds {
-                Ok((a2, conditions)) => (
+                Ok(conditions) => (
                     conditions.execution_cost,
                     conditions.cost,
-                    print_conditions(a2, conditions, a2),
+                    print_conditions(conditions),
                     block_conds,
                 ),
                 Err(code) => {
@@ -1008,10 +1007,13 @@ mod tests {
                 // lower
                 conditions.cost = block_cost;
                 conditions.execution_cost = execution_cost;
-                let (a2, block_conditions) = block_conds.as_ref().unwrap();
-                conditions.peak_atoms = block_conditions.peak_atoms;
-                conditions.peak_pairs = block_conditions.peak_pairs;
-                print_conditions(&a1, &conditions, a2)
+                let block = block_conds.as_ref().unwrap();
+                conditions.num_atoms = block.num_atoms;
+                conditions.num_pairs = block.num_pairs;
+                conditions.heap_size = block.heap_size;
+                conditions.peak_atoms = block.peak_atoms;
+                conditions.peak_pairs = block.peak_pairs;
+                print_conditions(&conditions)
             }
             Err(code) => {
                 println!("error: {code:?}");
@@ -1114,7 +1116,7 @@ mod tests {
                 .map(|cs| (cs.coin, &cs.puzzle_reveal, &cs.solution)),
         )
         .expect("solution_generator_2026");
-        let (_, block_conds) = run_block_generator2::<&[u8], _>(
+        let block_conds = run_block_generator2::<&[u8], _>(
             &generator,
             [],
             u64::MAX,

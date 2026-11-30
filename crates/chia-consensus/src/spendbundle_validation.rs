@@ -34,7 +34,7 @@ pub fn validate_clvm_and_signature(
         constants,
         Some(timeout),
     )?;
-    let conditions = OwnedSpendBundleConditions::from(&a, sbc);
+    let conditions = OwnedSpendBundleConditions::from(sbc);
 
     if start.elapsed() >= timeout {
         return Err(ValidationErr::Err(ErrorCode::Timeout));

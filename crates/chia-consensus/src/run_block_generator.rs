@@ -84,8 +84,7 @@ where
 /// cause the function to return an error.
 ///
 /// Creates an allocator internally based on the consensus flags (using
-/// `make_allocator(flags)`). The returned conditions own their data. The
-/// allocator is also returned for diagnostics.
+/// `make_allocator(flags)`). The returned conditions own their data.
 #[allow(clippy::too_many_arguments)]
 pub fn run_block_generator<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>(
     program: &[u8],
@@ -95,7 +94,7 @@ pub fn run_block_generator<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>(
     signature: &Signature,
     bls_cache: Option<&BlsCache>,
     constants: &ConsensusConstants,
-) -> Result<(Allocator, SpendBundleConditions), ValidationErr>
+) -> Result<SpendBundleConditions, ValidationErr>
 where
     <I as IntoIterator>::IntoIter: DoubleEndedIterator,
 {
@@ -144,7 +143,7 @@ where
     )?;
     result.cost += max_cost - cost_left;
     result.execution_cost = clvm_cost;
-    Ok((a, result))
+    Ok(result)
 }
 
 fn extract_n<const N: usize>(
@@ -221,8 +220,7 @@ pub fn check_generator_node(
 /// as each puzzle run in its own environment.
 ///
 /// Creates an allocator internally based on the consensus flags (using
-/// `make_allocator(flags)`). The returned conditions own their data. The
-/// allocator is also returned for diagnostics.
+/// `make_allocator(flags)`). The returned conditions own their data.
 #[allow(clippy::too_many_arguments)]
 pub fn run_block_generator2<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>(
     program: &[u8],
@@ -232,7 +230,7 @@ pub fn run_block_generator2<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>
     signature: &Signature,
     bls_cache: Option<&BlsCache>,
     constants: &ConsensusConstants,
-) -> Result<(Allocator, SpendBundleConditions), ValidationErr>
+) -> Result<SpendBundleConditions, ValidationErr>
 where
     <I as IntoIterator>::IntoIter: DoubleEndedIterator,
 {
@@ -365,7 +363,7 @@ where
 
     ret.cost = max_cost - cost_left;
     ret.add_allocator_stats(&a);
-    Ok((a, ret))
+    Ok(ret)
 }
 
 // Returns the spend list wrapper of a trusted block generator: the spend
@@ -689,7 +687,7 @@ mod tests {
                 assert_eq!(e.error_code(), err);
             }
             (None, Ok(conds)) => {
-                assert_eq!(conds.1.spends.len(), num_spends);
+                assert_eq!(conds.spends.len(), num_spends);
             }
             _ => {
                 panic!("mismatch");
@@ -710,7 +708,7 @@ mod tests {
         let blocks: &[&[u8]] = &[];
         let num_coins = (num_spends * coins_per_spend) as u64;
 
-        let (_, without) = run_block_generator2(
+        let without = run_block_generator2(
             &program,
             blocks,
             u64::MAX,
@@ -721,7 +719,7 @@ mod tests {
         )
         .expect("without COST_CONDITIONS");
 
-        let (_, with) = run_block_generator2(
+        let with = run_block_generator2(
             &program,
             blocks,
             u64::MAX,
@@ -859,7 +857,7 @@ mod tests {
         )];
         let program = solution_generator_2026(spends).expect("solution_generator_2026");
         assert!(program.starts_with(&SERDE_2026_MAGIC_PREFIX));
-        let (_, conds) = run_block_generator2(
+        let conds = run_block_generator2(
             &program,
             blocks,
             u64::MAX,
@@ -1134,10 +1132,9 @@ mod tests {
         };
         let cost = run(TEST_CONSTANTS.max_block_cost_clvm)
             .expect("valid at max block cost")
-            .1
             .cost;
         assert!(blob.len() > (cost / TEST_CONSTANTS.cost_per_byte) as usize + 11);
-        let declared = run(cost).expect("valid at its own declared cost").1;
+        let declared = run(cost).expect("valid at its own declared cost");
         assert_eq!(declared.cost, cost);
         // one unit less is a cost failure, not a size failure
         assert_eq!(

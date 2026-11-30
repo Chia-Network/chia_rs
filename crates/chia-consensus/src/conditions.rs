@@ -174,10 +174,10 @@ impl SpendVisitor for MempoolVisitor {
         // to look for something that looks like a singleton output, with the same
         // puzzle hash as our input coin
         if (spend.flags & ELIGIBLE_FOR_FF) != 0
-            && !spend.create_coin.iter().any(|c| {
-                spend.puzzle_hash.as_ref() == c.puzzle_hash.as_slice()
-                    && spend.coin_amount == c.amount
-            })
+            && !spend
+                .create_coin
+                .iter()
+                .any(|c| spend.puzzle_hash == c.puzzle_hash && spend.coin_amount == c.amount)
         {
             spend.flags &= !ELIGIBLE_FOR_FF;
         }
@@ -927,12 +927,24 @@ pub struct SpendBundleConditions {
     pub num_atoms: u32,
     pub num_pairs: u32,
     pub heap_size: u32,
+    /// Physical allocations, excluding ghost atoms and pairs.
+    pub allocated_atoms: u32,
+    pub allocated_pairs: u32,
+    /// Logical heap usage, including ghost allocations.
+    pub virtual_heap_size: u32,
 }
 
 impl SpendBundleConditions {
     pub(crate) fn add_allocator_stats(&mut self, a: &Allocator) {
         self.peak_atoms = self.peak_atoms.max(a.peak_atom_count() as u32);
         self.peak_pairs = self.peak_pairs.max(a.peak_pair_count() as u32);
+        self.allocated_atoms = self
+            .allocated_atoms
+            .saturating_add(a.allocated_atom_count() as u32);
+        self.allocated_pairs = self
+            .allocated_pairs
+            .saturating_add(a.allocated_pair_count() as u32);
+        self.virtual_heap_size = self.virtual_heap_size.saturating_add(a.heap_size() as u32);
         self.num_atoms = self.num_atoms.saturating_add(a.atom_count() as u32);
         self.num_pairs = self.num_pairs.saturating_add(a.pair_count() as u32);
         self.heap_size = self
@@ -1367,7 +1379,7 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 }
             }
             Condition::AssertMyCoinId(id) => {
-                if a.atom(id).as_ref() != (*spend.coin_id).as_ref() {
+                if a.atom(id).as_ref() != spend.coin_id.as_slice() {
                     return Err(ValidationErr::Err(ErrorCode::AssertMyCoinIdFailed));
                 }
             }
@@ -1463,7 +1475,7 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                     .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
-                    msg.extend((*spend.coin_id).as_slice());
+                    msg.extend(spend.coin_id.as_slice());
                     msg.extend(constants.agg_sig_me_additional_data.as_slice());
                     state.pkm_pairs.push((to_key(a, pk)?, msg.into()));
                 }
@@ -3161,7 +3173,7 @@ fn test_create_coin_with_hint() {
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3187,7 +3199,7 @@ fn test_create_coin_extra_arg() {
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3208,7 +3220,7 @@ fn test_create_coin_with_multiple_hints() {
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3289,7 +3301,7 @@ fn test_create_coin_with_short_hint() {
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint.as_ref().unwrap().as_ref(), MSG1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3334,7 +3346,7 @@ fn test_create_coin_with_pair_hint() {
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3847,14 +3859,12 @@ fn final_message(
     opcode: u16,
     msg: &[u8],
 ) -> Vec<u8> {
-    use crate::allocator::make_allocator;
     use crate::make_aggsig_final_message::make_aggsig_final_message;
     use crate::owned_conditions::OwnedSpendConditions;
     use chia_protocol::Coin;
 
     let coin = Coin::new(Bytes32::from(parent), Bytes32::from(puzzle), amount);
 
-    let a: Allocator = make_allocator(ConsensusFlags::LIMIT_HEAP);
     let spend = SpendConditions::new(
         parent.into(),
         amount,
@@ -3865,7 +3875,7 @@ fn final_message(
         0, // pair_count
     );
 
-    let spend = OwnedSpendConditions::from(&a, spend);
+    let spend = OwnedSpendConditions::from(spend);
 
     let mut final_msg = msg.to_vec();
     make_aggsig_final_message(opcode, &mut final_msg, &spend, &TEST_CONSTANTS);

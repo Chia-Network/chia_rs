@@ -172,7 +172,6 @@ mod tests {
             }
             _ => {}
         }
-        let a: Allocator = make_allocator(ConsensusFlags::LIMIT_HEAP);
         let spend = SpendConditions::new(
             parent_id.as_slice().try_into().unwrap(),
             coin_amount,
@@ -183,7 +182,7 @@ mod tests {
             0,
         );
 
-        let spend = OwnedSpendConditions::from(&a, spend);
+        let spend = OwnedSpendConditions::from(spend);
 
         make_aggsig_final_message(opcode, &mut msg, &spend, &TEST_CONSTANTS);
         assert_eq!(msg, expected_result);

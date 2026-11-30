@@ -608,7 +608,7 @@ pub fn py_get_conditions_from_spendbundle(
     let mut a = make_allocator(ConsensusFlags::LIMIT_HEAP);
     let conditions =
         get_conditions_from_spendbundle(&mut a, spend_bundle, max_cost, prev_tx_height, constants)?;
-    Ok(OwnedSpendBundleConditions::from(&a, conditions))
+    Ok(OwnedSpendBundleConditions::from(conditions))
 }
 
 #[pyfunction]

@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
     let results =
         additions_and_removals::<&[u8], _>(data, [], ConsensusFlags::empty(), &TEST_CONSTANTS);
 
-    let Ok((a1, r1)) = run_block_generator2::<&[u8], _>(
+    let Ok(r1) = run_block_generator2::<&[u8], _>(
         data,
         [],
         110_000_000,
@@ -38,16 +38,8 @@ fuzz_target!(|data: &[u8]| {
 
     for spend in &r1.spends {
         let removal = Coin {
-            parent_coin_info: a1
-                .atom(spend.parent_id)
-                .as_ref()
-                .try_into()
-                .expect("CREATE_COIN parent id"),
-            puzzle_hash: a1
-                .atom(spend.puzzle_hash)
-                .as_ref()
-                .try_into()
-                .expect("CREATE_COIN puzzle hash"),
+            parent_coin_info: spend.parent_id,
+            puzzle_hash: spend.puzzle_hash,
             amount: spend.coin_amount,
         };
         let coin_id = removal.coin_id();
@@ -58,11 +50,7 @@ fuzz_target!(|data: &[u8]| {
                 puzzle_hash: add.puzzle_hash,
                 amount: add.amount,
             };
-            let hint = if (1..=32).contains(&a1.atom_len(add.hint)) {
-                Some(Into::<Bytes>::into(a1.atom(add.hint).as_ref()))
-            } else {
-                None
-            };
+            let hint = add.hint.clone();
             expect_additions.insert((addition, hint));
         }
     }

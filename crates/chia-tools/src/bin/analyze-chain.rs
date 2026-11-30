@@ -94,7 +94,7 @@ fn main() {
 
                 let start_run_block = Instant::now();
 
-                let (a, conditions) = block_runner(
+                let conditions = block_runner(
                     generator,
                     &block_refs,
                     ti.cost,
@@ -123,12 +123,12 @@ fn main() {
                     execute_time: {} \
                     timestamp: {} \
                     \n",
-                        a.atom_count(),
-                        a.allocated_atom_count(),
-                        a.pair_count(),
-                        a.allocated_pair_count(),
-                        a.heap_size(),
-                        a.allocated_heap_size(),
+                        conditions.num_atoms,
+                        conditions.allocated_atoms,
+                        conditions.num_pairs,
+                        conditions.allocated_pairs,
+                        conditions.virtual_heap_size,
+                        conditions.heap_size,
                         ti.cost,
                         execute_timing.as_micros(),
                         ftb.timestamp,

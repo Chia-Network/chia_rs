@@ -42,7 +42,7 @@ fn assert_generator_cost_accuracy(bundle: &SpendBundle) {
         "upper bound {upper_bound} should be >= exact {exact_total}"
     );
 
-    let (_, conds) = run_block_generator2::<&[u8], _>(
+    let conds = run_block_generator2::<&[u8], _>(
         generator.as_slice(),
         [],
         TEST_CONSTANTS.max_block_cost_clvm,
@@ -161,7 +161,7 @@ fn test_finalize_cost_matches_consensus() {
         "upper bound {upper_bound} must be >= finalize cost {finalize_cost}"
     );
 
-    let (_, conds) = run_block_generator2::<&[u8], _>(
+    let conds = run_block_generator2::<&[u8], _>(
         generator.as_slice(),
         [],
         TEST_CONSTANTS.max_block_cost_clvm,
@@ -380,7 +380,7 @@ fn normalized_spends(
     signature: &Signature,
     flags: ConsensusFlags,
 ) -> (Vec<crate::owned_conditions::OwnedSpendConditions>, u64) {
-    let (a, conds) = run_block_generator2::<&[u8], _>(
+    let conds = run_block_generator2::<&[u8], _>(
         generator,
         [],
         TEST_CONSTANTS.max_block_cost_clvm,
@@ -391,7 +391,7 @@ fn normalized_spends(
     )
     .expect("run_block_generator2");
     let cost = conds.cost;
-    let mut conds = crate::owned_conditions::OwnedSpendBundleConditions::from(&a, conds);
+    let mut conds = crate::owned_conditions::OwnedSpendBundleConditions::from(conds);
     conds.spends.sort_by_key(|s| s.coin_id);
     for s in &mut conds.spends {
         s.create_coin.sort();

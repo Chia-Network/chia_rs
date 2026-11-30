@@ -36,8 +36,7 @@ fuzz_target!(|data: &[u8]| {
         }
         .coin_id(),
     );
-    let parent_id = a.new_atom(&parent_id).expect("atom failed");
-    let puzzle_hash = a.new_atom(&puzzle_hash).expect("atom failed");
+    let puzzle_hash: Bytes32 = puzzle_hash.into();
 
     let mut state = ParseState::default();
 

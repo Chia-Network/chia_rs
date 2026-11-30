@@ -41,11 +41,8 @@ fn puzzle_execution_cost(spends: &[CoinSpend]) -> Result<u64, ()> {
 /// Same normalization as `additional_tests.rs::normalized_spends`: sort by
 /// coin_id, sort each spend's create_coin, and zero out fields that
 /// legitimately differ between the interned and classic encodings.
-fn normalized_spends(
-    allocator: &Allocator,
-    conds: SpendBundleConditions,
-) -> Vec<OwnedSpendConditions> {
-    let mut conds = OwnedSpendBundleConditions::from(allocator, conds);
+fn normalized_spends(conds: SpendBundleConditions) -> Vec<OwnedSpendConditions> {
+    let mut conds = OwnedSpendBundleConditions::from(conds);
     conds.spends.sort_by_key(|s| s.coin_id);
     for s in &mut conds.spends {
         s.create_coin.sort();
@@ -135,14 +132,14 @@ fuzz_target!(|spends: Vec<CoinSpend>| -> Corpus {
     );
 
     match (interned_result, classic_result) {
-        (Ok((interned_a, conds)), Ok((classic_a, classic_conds))) => {
+        (Ok(conds), Ok(classic_conds)) => {
             assert_eq!(
                 conds.cost, cost,
                 "finalize() cost must match consensus INTERNED_SPEND_LIST path"
             );
             assert_eq!(
-                normalized_spends(&interned_a, conds),
-                normalized_spends(&classic_a, classic_conds),
+                normalized_spends(conds),
+                normalized_spends(classic_conds),
                 "interned and classic generators disagree on spends for the same spend bundle"
             );
         }

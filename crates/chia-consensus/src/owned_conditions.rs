@@ -2,7 +2,6 @@ use crate::conditions::ELIGIBLE_FOR_DEDUP;
 use chia_bls::PublicKey;
 use chia_protocol::{Bytes, Bytes32};
 use chia_streamable_macro::Streamable;
-use clvmr::Allocator;
 
 use super::conditions::{SpendBundleConditions, SpendConditions};
 
@@ -90,8 +89,8 @@ pub struct OwnedSpendBundleConditions {
     pub peak_pairs: u32,
 }
 
-impl OwnedSpendConditions {
-    pub fn from(_a: &Allocator, spend: SpendConditions) -> Self {
+impl From<SpendConditions> for OwnedSpendConditions {
+    fn from(spend: SpendConditions) -> Self {
         let mut create_coin =
             Vec::<(Bytes32, u64, Option<Bytes>)>::with_capacity(spend.create_coin.len());
         for c in spend.create_coin {
@@ -133,11 +132,11 @@ impl OwnedSpendConditions {
     }
 }
 
-impl OwnedSpendBundleConditions {
-    pub fn from(a: &Allocator, sb: SpendBundleConditions) -> Self {
+impl From<SpendBundleConditions> for OwnedSpendBundleConditions {
+    fn from(sb: SpendBundleConditions) -> Self {
         let mut spends = Vec::<OwnedSpendConditions>::new();
         for s in sb.spends {
-            spends.push(OwnedSpendConditions::from(a, s));
+            spends.push(OwnedSpendConditions::from(s));
         }
 
         let mut agg_sigs = Vec::<(PublicKey, Bytes)>::with_capacity(sb.agg_sig_unsafe.len());
@@ -195,6 +194,7 @@ impl OwnedSpendBundleConditions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clvmr::Allocator;
     use rstest::rstest;
 
     #[rstest]
@@ -236,7 +236,7 @@ mod tests {
         }
         let mut recorded = SpendBundleConditions::default();
         recorded.add_allocator_stats(&a);
-        let conditions = OwnedSpendBundleConditions::from(&a, recorded);
+        let conditions = OwnedSpendBundleConditions::from(recorded);
         assert_eq!(
             (
                 conditions.num_atoms,
@@ -257,7 +257,7 @@ mod tests {
         // Allocations made after validation must not change the recorded peaks.
         let atom = a.new_atom(&[0xff; 32]).unwrap();
         a.new_pair(atom, a.nil()).unwrap();
-        let conditions = OwnedSpendBundleConditions::from(&a, sb);
+        let conditions = OwnedSpendBundleConditions::from(sb);
         assert_eq!(
             (
                 conditions.num_atoms,

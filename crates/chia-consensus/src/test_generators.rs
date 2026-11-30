@@ -21,11 +21,7 @@ use text_diff::diff;
 
 use rstest::rstest;
 
-pub(crate) fn print_conditions(
-    _a: &Allocator,
-    c: &SpendBundleConditions,
-    a2: &Allocator,
-) -> String {
+pub(crate) fn print_conditions(c: &SpendBundleConditions) -> String {
     let mut ret = String::new();
     if c.reserve_fee > 0 {
         writeln!(ret, "RESERVE_FEE: {}", c.reserve_fee).unwrap();
@@ -141,11 +137,11 @@ pub(crate) fn print_conditions(
     writeln!(ret, "condition-cost: {}", c.condition_cost).unwrap();
     writeln!(ret, "removal_amount: {}", c.removal_amount).unwrap();
     writeln!(ret, "addition_amount: {}", c.addition_amount).unwrap();
-    writeln!(ret, "atoms: {}", a2.atom_count()).unwrap();
-    writeln!(ret, "pairs: {}", a2.pair_count()).unwrap();
+    writeln!(ret, "atoms: {}", c.num_atoms).unwrap();
+    writeln!(ret, "pairs: {}", c.num_pairs).unwrap();
     writeln!(ret, "peak-atoms: {}", c.peak_atoms).unwrap();
     writeln!(ret, "peak-pairs: {}", c.peak_pairs).unwrap();
-    writeln!(ret, "heap: {}", a2.allocated_heap_size()).unwrap();
+    writeln!(ret, "heap: {}", c.heap_size).unwrap();
     ret
 }
 
@@ -388,9 +384,9 @@ fn run_generator(#[case] name: &str) {
         );
 
         let (expected_cost, output) = match &mut conds2 {
-            Ok((a2, conditions)) => {
-                assert_eq!(conditions.peak_atoms, a2.peak_atom_count() as u32);
-                assert_eq!(conditions.peak_pairs, a2.peak_pair_count() as u32);
+            Ok(conditions) => {
+                assert!(conditions.peak_atoms >= conditions.num_atoms);
+                assert!(conditions.peak_pairs >= conditions.num_pairs);
                 let cond_cost: u64 = conditions.spends.iter().map(|v| v.condition_cost).sum();
                 assert_eq!(cond_cost, conditions.condition_cost);
                 let exe_cost: u64 = conditions.spends.iter().map(|v| v.execution_cost).sum();
@@ -407,17 +403,19 @@ fn run_generator(#[case] name: &str) {
                     // order to print compatible output.
                     // these are the atoms and pairs that would have been
                     // allocated by the deserializer program
-                    let atoms_before = a2.atom_count();
-                    let pairs_before = a2.pair_count();
-                    let _ = node_from_bytes(a2, &CHIALISP_DESERIALISATION).expect("deserializer");
-                    a2.add_ghost_pair(2).expect("add_ghost_pair");
-                    // Treat the deserializer as present throughout execution.
-                    // Sampling the allocator peak after adding it could hide
-                    // allocations reclaimed earlier by a softfork guard.
-                    conditions.peak_atoms += (a2.atom_count() - atoms_before) as u32;
-                    conditions.peak_pairs += (a2.pair_count() - pairs_before) as u32;
+                    let mut a = Allocator::new();
+                    let atoms_before = a.atom_count();
+                    let _ =
+                        node_from_bytes(&mut a, &CHIALISP_DESERIALISATION).expect("deserializer");
+                    conditions.num_atoms += (a.atom_count() - atoms_before) as u32;
+                    conditions.num_pairs += a.pair_count() as u32 + 2;
+                    conditions.heap_size += a.allocated_heap_size() as u32;
+                    // Include the deserializer throughout execution, even when
+                    // softfork allocations were reclaimed before the final count.
+                    conditions.peak_atoms += (a.atom_count() - atoms_before) as u32;
+                    conditions.peak_pairs += a.pair_count() as u32 + 2;
                 }
-                (conditions.cost, print_conditions(a2, conditions, a2))
+                (conditions.cost, print_conditions(conditions))
             }
             Err(code) => (
                 0,
@@ -446,7 +444,7 @@ fn run_generator(#[case] name: &str) {
                 &TEST_CONSTANTS,
             );
             let output_pre_hard_fork = match conds1 {
-                Ok((a1, mut conditions)) => {
+                Ok(mut conditions) => {
                     // before the hard fork, the cost of running the genrator +
                     // puzzles should never be lower than after the hard-fork
                     // but it's likely higher.
@@ -454,7 +452,7 @@ fn run_generator(#[case] name: &str) {
                     // pre-hard fork, we don't have access to per-puzzle costs, so
                     // set those to whatever run_block_generator2() produced, to
                     // make the check pass
-                    if let Ok((_, ref conds2_conditions)) = conds2 {
+                    if let Ok(ref conds2_conditions) = conds2 {
                         // update the cost we print here, just to be compatible with
                         // the test cases we have. We've already ensured the cost is
                         // lower
@@ -474,12 +472,13 @@ fn run_generator(#[case] name: &str) {
                         }
                     }
 
-                    // Extract a2 from conds2 for print_conditions
-                    // If conds2 failed, this test will fail anyway, so unwrap is fine
-                    let (a2, _) = conds2
+                    let reference = conds2
                         .as_ref()
                         .expect("conds2 must succeed if conds1 succeeded");
-                    print_conditions(&a1, &conditions, a2)
+                    conditions.num_atoms = reference.num_atoms;
+                    conditions.num_pairs = reference.num_pairs;
+                    conditions.heap_size = reference.heap_size;
+                    print_conditions(&conditions)
                 }
                 Err(code) => {
                     format!("FAILED: {code} ({:?})\n", u32::from(code.error_code()))
@@ -519,7 +518,7 @@ fn run_generator(#[case] name: &str) {
 
         // now lets check get_coinspends_for_trusted_block
         // but only if we trust it not to do shenanigans
-        if let Ok((ref _a2, ref conds)) = conds2 {
+        if let Ok(ref conds) = conds2 {
             // if run_block_generator2 is OK then check we're equal
             let coinspends = result.expect("get_coinspends");
 
@@ -545,23 +544,14 @@ fn run_generator(#[case] name: &str) {
                     };
                     assert!(runnable);
                     let parent_id = spend.parent_id;
-                    assert_eq!(
-                        parent_id.as_ref(),
-                        coinspends[i].coin.parent_coin_info.as_slice()
-                    );
+                    assert_eq!(parent_id, coinspends[i].coin.parent_coin_info);
                     let puzhash = spend.puzzle_hash;
-                    assert_eq!(puzhash.as_ref(), coinspends[i].coin.puzzle_hash.as_slice());
+                    assert_eq!(puzhash, coinspends[i].coin.puzzle_hash);
                     assert_eq!(spend.coin_amount, coinspends[i].coin.amount);
 
                     // test get_coinspends_with_conditions_for_trusted_block()
-                    assert_eq!(
-                        parent_id.as_ref(),
-                        coinspends2[i].0.coin.parent_coin_info.as_slice()
-                    );
-                    assert_eq!(
-                        puzhash.as_ref(),
-                        coinspends2[i].0.coin.puzzle_hash.as_slice()
-                    );
+                    assert_eq!(parent_id, coinspends2[i].0.coin.parent_coin_info);
+                    assert_eq!(puzhash, coinspends2[i].0.coin.puzzle_hash);
                     assert_eq!(spend.coin_amount, coinspends2[i].0.coin.amount);
                 }
             }

@@ -194,7 +194,7 @@ mod test {
         // and removals we *expect* to see
         // additions_and_removals only work on trusted blocks, so if
         // run_block_generator2() fails, we can call additions_and_removals() on it.
-        let (_a, conds) = run_block_generator2(
+        let conds = run_block_generator2(
             &generator,
             &block_refs,
             11_000_000_000,
@@ -291,7 +291,7 @@ mod test {
         assert_eq!(additions.len(), 1);
         assert_eq!(additions[0].1.is_some(), expect_hint);
 
-        let (a, conditions) = run_block_generator2(
+        let conditions = run_block_generator2(
             &generator,
             no_blocks,
             TEST_CONSTANTS.max_block_cost_clvm,
@@ -302,12 +302,7 @@ mod test {
         )
         .unwrap();
         let output = conditions.spends[0].create_coin.iter().next().unwrap();
-        let hint = if output.hint != NodePtr::NIL && a.atom_len(output.hint) <= 32 {
-            Some(Into::<Bytes>::into(a.atom(output.hint).as_ref()))
-        } else {
-            None
-        };
-        assert_eq!(additions[0].1, hint);
+        assert_eq!(additions[0].1, output.hint);
     }
 
     #[test]

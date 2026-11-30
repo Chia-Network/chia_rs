@@ -231,7 +231,7 @@ mod test {
         let generator = hex::decode(generator).expect("invalid hex encoded generator");
 
         let blocks: &[&[u8]] = &[];
-        let (_a, conds) = run_block_generator2(
+        let conds = run_block_generator2(
             &generator,
             blocks,
             MAX_COST,
