@@ -13,7 +13,6 @@ use chia_protocol::Program;
 use chia_protocol::{Bytes, Bytes48};
 use chia_puzzles::CHIALISP_DESERIALISATION;
 use clvmr::Allocator;
-use clvmr::allocator::NodePtr;
 use clvmr::serde::{node_from_bytes, node_from_bytes_backrefs};
 use std::fmt::Write;
 use std::iter::zip;
@@ -22,7 +21,11 @@ use text_diff::diff;
 
 use rstest::rstest;
 
-pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Allocator) -> String {
+pub(crate) fn print_conditions(
+    _a: &Allocator,
+    c: &SpendBundleConditions,
+    a2: &Allocator,
+) -> String {
     let mut ret = String::new();
     if c.reserve_fee > 0 {
         writeln!(ret, "RESERVE_FEE: {}", c.reserve_fee).unwrap();
@@ -42,7 +45,7 @@ pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Al
     }
     let mut agg_sigs = Vec::<(Bytes48, Bytes)>::new();
     for (pk, msg) in &c.agg_sig_unsafe {
-        agg_sigs.push((pk.to_bytes().into(), a.atom(*msg).as_ref().into()));
+        agg_sigs.push((pk.to_bytes().into(), msg.clone()));
     }
     agg_sigs.sort();
     for (pk, msg) in agg_sigs {
@@ -63,7 +66,7 @@ pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Al
             ret,
             "- coin id: {} ph: {} exe-cost: {} cond-cost: {} atoms: {} pairs: {}",
             hex::encode(*s.coin_id),
-            hex::encode(a.atom(s.puzzle_hash)),
+            hex::encode(s.puzzle_hash),
             s.execution_cost,
             s.condition_cost,
             s.atom_count,
@@ -86,7 +89,7 @@ pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Al
         let mut create_coin: Vec<&NewCoin> = s.create_coin.iter().collect();
         create_coin.sort_by_key(|cc| (cc.puzzle_hash, cc.amount));
         for cc in create_coin {
-            if cc.hint == NodePtr::NIL {
+            if cc.hint.is_none() {
                 writeln!(
                     ret,
                     "  CREATE_COIN: ph: {} amount: {}",
@@ -100,7 +103,7 @@ pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Al
                     "  CREATE_COIN: ph: {} amount: {} hint: {}",
                     hex::encode(cc.puzzle_hash),
                     cc.amount,
-                    hex::encode(a.atom(cc.hint))
+                    hex::encode(cc.hint.as_ref().unwrap())
                 )
                 .unwrap();
             }
@@ -117,7 +120,7 @@ pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Al
         ] {
             let mut agg_sigs = Vec::<(Bytes48, Bytes)>::new();
             for (pk, msg) in sig_conds.0 {
-                agg_sigs.push((pk.to_bytes().into(), a.atom(*msg).as_ref().into()));
+                agg_sigs.push((pk.to_bytes().into(), msg.clone()));
             }
             agg_sigs.sort();
             for (pk, msg) in &agg_sigs {
@@ -516,7 +519,7 @@ fn run_generator(#[case] name: &str) {
 
         // now lets check get_coinspends_for_trusted_block
         // but only if we trust it not to do shenanigans
-        if let Ok((ref a2, ref conds)) = conds2 {
+        if let Ok((ref _a2, ref conds)) = conds2 {
             // if run_block_generator2 is OK then check we're equal
             let coinspends = result.expect("get_coinspends");
 
@@ -541,12 +544,12 @@ fn run_generator(#[case] name: &str) {
                             .is_ok()
                     };
                     assert!(runnable);
-                    let parent_id = a2.atom(spend.parent_id);
+                    let parent_id = spend.parent_id;
                     assert_eq!(
                         parent_id.as_ref(),
                         coinspends[i].coin.parent_coin_info.as_slice()
                     );
-                    let puzhash = a2.atom(spend.puzzle_hash);
+                    let puzhash = spend.puzzle_hash;
                     assert_eq!(puzhash.as_ref(), coinspends[i].coin.puzzle_hash.as_slice());
                     assert_eq!(spend.coin_amount, coinspends[i].coin.amount);
 

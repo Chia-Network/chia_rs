@@ -167,13 +167,12 @@ pub fn run_spendbundle(
         }
     }
 
-    MempoolVisitor::post_process(a, &state, &mut ret)?;
+    MempoolVisitor::post_process(&state, &mut ret)?;
     validate_conditions(a, &ret, &state, flags)?;
 
     assert!(max_cost >= cost_left);
     ret.cost = max_cost - cost_left;
-    ret.peak_atoms = a.peak_atom_count() as u32;
-    ret.peak_pairs = a.peak_pair_count() as u32;
+    ret.add_allocator_stats(a);
     Ok((ret, state.pkm_pairs))
 }
 
@@ -610,6 +609,96 @@ mod tests {
         }
         let list = make_list(&mut a2, &items);
         node_to_bytes(&a2, list).unwrap()
+    }
+
+    #[test]
+    fn test_cross_spend_validation_owns_values() {
+        use crate::opcodes::{
+            ASSERT_COIN_ANNOUNCEMENT, ASSERT_CONCURRENT_PUZZLE, ASSERT_CONCURRENT_SPEND,
+            ASSERT_EPHEMERAL, ASSERT_PUZZLE_ANNOUNCEMENT, CREATE_COIN_ANNOUNCEMENT,
+            CREATE_PUZZLE_ANNOUNCEMENT, RECEIVE_MESSAGE, SEND_MESSAGE,
+        };
+        use chia_sha2::Sha256;
+
+        let first = make_coin_spend([1; 32], 10, &[]);
+        let first_id = first.coin.coin_id();
+        let second = make_coin_spend(first_id.into(), 10, &[]);
+        let second_id = second.coin.coin_id();
+        let mut a = Allocator::new();
+        let msg = a.new_atom(b"cross-spend message").unwrap();
+        let mode = a.new_number(63.into()).unwrap();
+        let first_node = a.new_atom(first_id.as_slice()).unwrap();
+        let second_node = a.new_atom(second_id.as_slice()).unwrap();
+        let ph = a.new_atom(&identity_puzzle_hash()).unwrap();
+        let mut hash = Sha256::new();
+        hash.update(first_id);
+        hash.update(b"cross-spend message");
+        let coin_announcement = a.new_atom(&hash.finalize()).unwrap();
+        let mut hash = Sha256::new();
+        hash.update(identity_puzzle_hash());
+        hash.update(b"cross-spend message");
+        let puzzle_announcement = a.new_atom(&hash.finalize()).unwrap();
+
+        let sender = [
+            serialize_condition(CREATE_COIN_ANNOUNCEMENT, &[msg], &a),
+            serialize_condition(CREATE_PUZZLE_ANNOUNCEMENT, &[msg], &a),
+            serialize_condition(ASSERT_CONCURRENT_SPEND, &[second_node], &a),
+            serialize_condition(SEND_MESSAGE, &[mode, msg, second_node], &a),
+        ];
+        let receiver = [
+            serialize_condition(ASSERT_COIN_ANNOUNCEMENT, &[coin_announcement], &a),
+            serialize_condition(ASSERT_PUZZLE_ANNOUNCEMENT, &[puzzle_announcement], &a),
+            serialize_condition(ASSERT_CONCURRENT_PUZZLE, &[ph], &a),
+            serialize_condition(ASSERT_EPHEMERAL, &[], &a),
+            serialize_condition(RECEIVE_MESSAGE, &[mode, msg, first_node], &a),
+        ];
+        let bundle = SpendBundle::new(
+            vec![
+                make_coin_spend(
+                    [1; 32],
+                    10,
+                    &sender.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                ),
+                make_coin_spend(
+                    first_id.into(),
+                    10,
+                    &receiver.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                ),
+            ],
+            Signature::default(),
+        );
+        let flags = MEMPOOL_MODE | ConsensusFlags::DONT_VALIDATE_SIGNATURE;
+        let mut a = make_allocator(flags);
+        let (conditions, _) =
+            run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, None).unwrap();
+        drop(a);
+        assert_eq!(conditions.spends[0].parent_id.as_slice(), &[1; 32]);
+        assert_eq!(conditions.spends[1].parent_id, first_id);
+
+        let generator = solution_generator(
+            bundle
+                .coin_spends
+                .iter()
+                .map(|cs| (cs.coin, &cs.puzzle_reveal, &cs.solution)),
+        )
+        .unwrap();
+        let (a, conditions) = run_block_generator2::<&[u8], _>(
+            &generator,
+            [],
+            u64::MAX,
+            flags,
+            &Signature::default(),
+            None,
+            &TEST_CONSTANTS,
+        )
+        .unwrap();
+        drop(a);
+        let second = conditions
+            .spends
+            .iter()
+            .find(|s| *s.coin_id == second_id)
+            .unwrap();
+        assert_eq!(second.parent_id, first_id);
     }
 
     #[test]

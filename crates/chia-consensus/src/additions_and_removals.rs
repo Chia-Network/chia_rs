@@ -194,7 +194,7 @@ mod test {
         // and removals we *expect* to see
         // additions_and_removals only work on trusted blocks, so if
         // run_block_generator2() fails, we can call additions_and_removals() on it.
-        let (a, conds) = run_block_generator2(
+        let (_a, conds) = run_block_generator2(
             &generator,
             &block_refs,
             11_000_000_000,
@@ -210,8 +210,8 @@ mod test {
 
         for spend in &conds.spends {
             let removal = Coin {
-                parent_coin_info: a.atom(spend.parent_id).as_ref().try_into().unwrap(),
-                puzzle_hash: a.atom(spend.puzzle_hash).as_ref().try_into().unwrap(),
+                parent_coin_info: spend.parent_id,
+                puzzle_hash: spend.puzzle_hash,
                 amount: spend.coin_amount,
             };
             let coin_id = removal.coin_id();
@@ -222,11 +222,7 @@ mod test {
                     puzzle_hash: add.puzzle_hash,
                     amount: add.amount,
                 };
-                let hint = if add.hint != NodePtr::NIL && a.atom_len(add.hint) <= 32 {
-                    Some(Into::<Bytes>::into(a.atom(add.hint).as_ref()))
-                } else {
-                    None
-                };
+                let hint = add.hint.clone();
                 println!("expect : {addition:?} hint: {hint:?}");
                 expect_additions.insert((addition, hint));
             }

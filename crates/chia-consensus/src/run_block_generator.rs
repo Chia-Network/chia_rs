@@ -84,8 +84,8 @@ where
 /// cause the function to return an error.
 ///
 /// Creates an allocator internally based on the consensus flags (using
-/// `make_allocator(flags)`). Returns `(Allocator, SpendBundleConditions)` since
-/// the conditions contain NodePtr references into the allocator.
+/// `make_allocator(flags)`). The returned conditions own their data. The
+/// allocator is also returned for diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub fn run_block_generator<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>(
     program: &[u8],
@@ -221,8 +221,8 @@ pub fn check_generator_node(
 /// as each puzzle run in its own environment.
 ///
 /// Creates an allocator internally based on the consensus flags (using
-/// `make_allocator(flags)`). Returns `(Allocator, SpendBundleConditions)` since
-/// the conditions contain NodePtr references into the allocator.
+/// `make_allocator(flags)`). The returned conditions own their data. The
+/// allocator is also returned for diagnostics.
 #[allow(clippy::too_many_arguments)]
 pub fn run_block_generator2<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>(
     program: &[u8],
@@ -364,8 +364,7 @@ where
     ret.validated_signature = !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE);
 
     ret.cost = max_cost - cost_left;
-    ret.peak_atoms = a.peak_atom_count() as u32;
-    ret.peak_pairs = a.peak_pair_count() as u32;
+    ret.add_allocator_stats(&a);
     Ok((a, ret))
 }
 

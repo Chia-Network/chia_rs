@@ -303,9 +303,9 @@ mod tests {
         );
 
         let mut spend = SpendConditions::new(
-            a.new_atom(parent_id)?,
+            parent_id.try_into().unwrap(),
             amount,
-            a.new_atom(&puzzle_hash)?,
+            puzzle_hash.into(),
             coin_id,
             clvm_cost,
             atom_count,

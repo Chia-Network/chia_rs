@@ -20,7 +20,7 @@ use super::validation_error::{ErrorCode, ValidationErr, first, next, rest};
 use crate::consensus_constants::ConsensusConstants;
 use crate::flags::ConsensusFlags;
 use crate::make_aggsig_final_message::u64_to_bytes;
-use crate::messages::{Message, SpendId};
+use crate::messages::SpendId;
 use crate::spend_visitor::SpendVisitor;
 use crate::validation_error::check_nil;
 use chia_bls::{BlsCache, PublicKey, Signature, aggregate_verify};
@@ -73,7 +73,6 @@ impl SpendVisitor for EmptyVisitor {
     fn post_spend(&mut self, _a: &Allocator, _spend: &mut SpendConditions) {}
 
     fn post_process(
-        _a: &Allocator,
         _state: &ParseState,
         _bundle: &mut SpendBundleConditions,
     ) -> Result<(), ValidationErr> {
@@ -170,13 +169,13 @@ impl SpendVisitor for MempoolVisitor {
         self.condition_counter += 1;
     }
 
-    fn post_spend(&mut self, a: &Allocator, spend: &mut SpendConditions) {
+    fn post_spend(&mut self, _a: &Allocator, spend: &mut SpendConditions) {
         // if this still looks like it might be a singleton, check the output coins
         // to look for something that looks like a singleton output, with the same
         // puzzle hash as our input coin
         if (spend.flags & ELIGIBLE_FOR_FF) != 0
             && !spend.create_coin.iter().any(|c| {
-                a.atom(spend.puzzle_hash).as_ref() == c.puzzle_hash.as_slice()
+                spend.puzzle_hash.as_ref() == c.puzzle_hash.as_slice()
                     && spend.coin_amount == c.amount
             })
         {
@@ -198,7 +197,6 @@ impl SpendVisitor for MempoolVisitor {
     }
 
     fn post_process(
-        a: &Allocator,
         state: &ParseState,
         bundle: &mut SpendBundleConditions,
     ) -> Result<(), ValidationErr> {
@@ -213,8 +211,6 @@ impl SpendVisitor for MempoolVisitor {
         // multiple passes over the spends.
 
         for &coin_id in &state.assert_concurrent_spend {
-            let coin_id = Bytes32::try_from(a.atom(coin_id).as_ref()).unwrap();
-
             if let Some(index) = state.spent_coins.get(&coin_id) {
                 bundle.spends[*index].flags &= !ELIGIBLE_FOR_FF;
             }
@@ -757,10 +753,9 @@ pub fn parse_args(
 pub struct NewCoin {
     pub puzzle_hash: Bytes32,
     pub amount: u64,
-    // the hint is optional. When not provided, this points to nil (NodePtr
-    // value -1). The hint is not part of the unique identity of a coin, it's not
+    // The hint is optional and is not part of the unique identity of a coin. It is not
     // hashed when computing the coin ID
-    pub hint: NodePtr,
+    pub hint: Option<Bytes>,
 }
 
 impl Hash for NewCoin {
@@ -782,11 +777,11 @@ impl PartialEq for NewCoin {
 #[derive(Debug, Clone)]
 pub struct SpendConditions {
     // the parent coin ID of the coin being spent
-    pub parent_id: NodePtr,
+    pub parent_id: Bytes32,
     // the amount of the coin that's being spent
     pub coin_amount: u64,
     // the puzzle hash of the coin that's being spent
-    pub puzzle_hash: NodePtr,
+    pub puzzle_hash: Bytes32,
     // the coin ID of the coin being spent. This is computed from parent_id,
     // coin_amount and puzzle_hash
     pub coin_id: Arc<Bytes32>,
@@ -811,13 +806,13 @@ pub struct SpendConditions {
     pub create_coin: HashSet<NewCoin>,
     // Agg Sig Me conditions
     // Maybe this should be an array of vectors
-    pub agg_sig_me: Vec<(PublicKey, NodePtr)>,
-    pub agg_sig_parent: Vec<(PublicKey, NodePtr)>,
-    pub agg_sig_puzzle: Vec<(PublicKey, NodePtr)>,
-    pub agg_sig_amount: Vec<(PublicKey, NodePtr)>,
-    pub agg_sig_puzzle_amount: Vec<(PublicKey, NodePtr)>,
-    pub agg_sig_parent_amount: Vec<(PublicKey, NodePtr)>,
-    pub agg_sig_parent_puzzle: Vec<(PublicKey, NodePtr)>,
+    pub agg_sig_me: Vec<(PublicKey, Bytes)>,
+    pub agg_sig_parent: Vec<(PublicKey, Bytes)>,
+    pub agg_sig_puzzle: Vec<(PublicKey, Bytes)>,
+    pub agg_sig_amount: Vec<(PublicKey, Bytes)>,
+    pub agg_sig_puzzle_amount: Vec<(PublicKey, Bytes)>,
+    pub agg_sig_parent_amount: Vec<(PublicKey, Bytes)>,
+    pub agg_sig_parent_puzzle: Vec<(PublicKey, Bytes)>,
     // Flags describing properties of this spend. See flags above
     pub flags: u32,
 
@@ -841,9 +836,9 @@ pub struct SpendConditions {
 
 impl SpendConditions {
     pub fn new(
-        parent_id: NodePtr,
+        parent_id: Bytes32,
         coin_amount: u64,
-        puzzle_hash: NodePtr,
+        puzzle_hash: Bytes32,
         coin_id: Arc<Bytes32>,
         clvm_cost: Cost,
         atom_count: u64,
@@ -896,7 +891,7 @@ pub struct SpendBundleConditions {
     pub height_absolute: u32,
     pub seconds_absolute: u64,
     // Unsafe Agg Sig conditions (i.e. not tied to the spend generating it)
-    pub agg_sig_unsafe: Vec<(PublicKey, NodePtr)>,
+    pub agg_sig_unsafe: Vec<(PublicKey, Bytes)>,
     // when set, this is the lowest (i.e. most restrictive) of all
     // ASSERT_BEFORE_HEIGHT_ABSOLUTE conditions
     pub before_height_absolute: Option<u32>,
@@ -927,32 +922,49 @@ pub struct SpendBundleConditions {
     /// including ghost allocations. Reclaiming allocations does not reset these.
     pub peak_atoms: u32,
     pub peak_pairs: u32,
+
+    /// Allocation statistics for the generator or spend bundle.
+    pub num_atoms: u32,
+    pub num_pairs: u32,
+    pub heap_size: u32,
+}
+
+impl SpendBundleConditions {
+    pub(crate) fn add_allocator_stats(&mut self, a: &Allocator) {
+        self.peak_atoms = self.peak_atoms.max(a.peak_atom_count() as u32);
+        self.peak_pairs = self.peak_pairs.max(a.peak_pair_count() as u32);
+        self.num_atoms = self.num_atoms.saturating_add(a.atom_count() as u32);
+        self.num_pairs = self.num_pairs.saturating_add(a.pair_count() as u32);
+        self.heap_size = self
+            .heap_size
+            .saturating_add(a.allocated_heap_size() as u32);
+    }
 }
 
 #[derive(Default)]
 pub struct ParseState {
     // hashing of the announcements is deferred until parsing is complete. This
     // means less work up-front, in case parsing/validation fails
-    announce_coin: HashSet<(Arc<Bytes32>, NodePtr)>,
-    announce_puzzle: HashSet<(NodePtr, NodePtr)>,
+    announce_coin: HashSet<(Arc<Bytes32>, Bytes)>,
+    announce_puzzle: HashSet<(Bytes32, Bytes)>,
 
     // the assert announcements are checked once everything has been parsed and
     // validated.
-    assert_coin: HashSet<NodePtr>,
-    assert_puzzle: HashSet<NodePtr>,
+    assert_coin: HashSet<Bytes32>,
+    assert_puzzle: HashSet<Bytes32>,
 
     // These are just list of all the messages being sent or received. There's
     // no deduplication. We defer resolving and checking the messages until
     // after we're done parsing all conditions for all spends
-    messages: Vec<Message>,
+    messages: Vec<(Vec<u8>, i8)>,
 
     // the assert concurrent spend coin IDs are inserted into this set and
     // checked once everything has been parsed.
-    assert_concurrent_spend: HashSet<NodePtr>,
+    assert_concurrent_spend: HashSet<Bytes32>,
 
     // the assert concurrent puzzle hashes are inserted into this set and
     // checked once everything has been parsed.
-    assert_concurrent_puzzle: HashSet<NodePtr>,
+    assert_concurrent_puzzle: HashSet<Bytes32>,
 
     // all coin IDs that have been spent so far. When we parse a spend we also
     // compute the coin ID, and stick it in this map. It's reference counted
@@ -961,10 +973,8 @@ pub struct ParseState {
     spent_coins: HashMap<Arc<Bytes32>, usize>,
 
     // for every coin spent, we also store all the puzzle hashes that were
-    // spent. Note that these are just the node pointers into the allocator, so
-    // there may still be duplicates here. We defer creating a hash set of the
-    // actual hashes until the end, and only if there are any puzzle assertions
-    spent_puzzles: HashSet<NodePtr>,
+    // spent, for resolving ASSERT_CONCURRENT_PUZZLE conditions.
+    spent_puzzles: HashSet<Bytes32>,
 
     // we record all coins that assert that they are ephemeral in here. Once
     // we've processed all spends, we ensure that all of these coins were
@@ -1046,14 +1056,16 @@ pub fn process_single_spend<'a, V: SpendVisitor>(
         return Err(ValidationErr::Err(ErrorCode::DoubleSpend));
     }
 
-    state.spent_puzzles.insert(puzzle_hash);
+    state
+        .spent_puzzles
+        .insert(a.atom(puzzle_hash).as_ref().try_into().unwrap());
 
     ret.removal_amount += my_amount as u128;
 
     let mut spend = SpendConditions::new(
-        parent_id,
+        a.atom(parent_id).as_ref().try_into().unwrap(),
         my_amount,
-        puzzle_hash,
+        a.atom(puzzle_hash).as_ref().try_into().unwrap(),
         coin_id,
         clvm_cost,
         atom_count,
@@ -1100,6 +1112,28 @@ fn decrement(cnt: &mut u32) -> Result<(), ValidationErr> {
         *cnt -= 1;
         Ok(())
     }
+}
+
+fn spend_message_key(mode: u8, spend: &SpendConditions) -> Result<Vec<u8>, ValidationErr> {
+    use crate::messages::{AMOUNT, COINID, PARENT, PUZZLE};
+    if mode > COINID {
+        return Err(ValidationErr::Err(ErrorCode::InvalidMessageMode));
+    }
+    let mut key = vec![mode];
+    if mode == COINID {
+        key.extend_from_slice(spend.coin_id.as_slice());
+    } else {
+        if mode & PARENT != 0 {
+            key.extend_from_slice(spend.parent_id.as_slice());
+        }
+        if mode & PUZZLE != 0 {
+            key.extend_from_slice(spend.puzzle_hash.as_slice());
+        }
+        if mode & AMOUNT != 0 {
+            key.extend_from_slice(&spend.coin_amount.to_be_bytes());
+        }
+    }
+    Ok(key)
 }
 
 fn to_key(a: &Allocator, pk: NodePtr) -> Result<PublicKey, ValidationErr> {
@@ -1221,7 +1255,11 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 let new_coin = NewCoin {
                     puzzle_hash: a.atom(ph).as_ref().try_into().unwrap(),
                     amount,
-                    hint,
+                    hint: if a.atom_len(hint) == 0 {
+                        None
+                    } else {
+                        Some(a.atom(hint).as_ref().into())
+                    },
                 };
                 if !spend.create_coin.insert(new_coin) {
                     return Err(ValidationErr::Err(ErrorCode::DuplicateOutput));
@@ -1362,12 +1400,12 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 state.assert_ephemeral.insert(ret.spends.len());
             }
             Condition::AssertMyParentId(id) => {
-                if a.atom(id).as_ref() != a.atom(spend.parent_id).as_ref() {
+                if a.atom(id).as_ref() != spend.parent_id.as_ref() {
                     return Err(ValidationErr::Err(ErrorCode::AssertMyParentIdFailed));
                 }
             }
             Condition::AssertMyPuzzlehash(hash) => {
-                if a.atom(hash).as_ref() != a.atom(spend.puzzle_hash).as_ref() {
+                if a.atom(hash).as_ref() != spend.puzzle_hash.as_ref() {
                     return Err(ValidationErr::Err(ErrorCode::AssertMyPuzzleHashFailed));
                 }
             }
@@ -1375,40 +1413,54 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state.announce_coin.insert((spend.coin_id.clone(), msg));
+                state
+                    .announce_coin
+                    .insert((spend.coin_id.clone(), a.atom(msg).as_ref().into()));
             }
             Condition::CreatePuzzleAnnouncement(msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state.announce_puzzle.insert((spend.puzzle_hash, msg));
+                state
+                    .announce_puzzle
+                    .insert((spend.puzzle_hash, a.atom(msg).as_ref().into()));
             }
             Condition::AssertCoinAnnouncement(msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state.assert_coin.insert(msg);
+                state
+                    .assert_coin
+                    .insert(a.atom(msg).as_ref().try_into().unwrap());
             }
             Condition::AssertPuzzleAnnouncement(msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state.assert_puzzle.insert(msg);
+                state
+                    .assert_puzzle
+                    .insert(a.atom(msg).as_ref().try_into().unwrap());
             }
             Condition::AssertConcurrentSpend(id) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state.assert_concurrent_spend.insert(id);
+                state
+                    .assert_concurrent_spend
+                    .insert(a.atom(id).as_ref().try_into().unwrap());
             }
             Condition::AssertConcurrentPuzzle(id) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state.assert_concurrent_puzzle.insert(id);
+                state
+                    .assert_concurrent_puzzle
+                    .insert(a.atom(id).as_ref().try_into().unwrap());
             }
             Condition::AggSigMe(pk, msg) => {
-                spend.agg_sig_me.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_me
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
                     msg.extend((*spend.coin_id).as_slice());
@@ -1417,25 +1469,31 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 }
             }
             Condition::AggSigParent(pk, msg) => {
-                spend.agg_sig_parent.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_parent
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
-                    msg.extend(a.atom(spend.parent_id).as_ref());
+                    msg.extend(spend.parent_id.as_ref());
                     msg.extend(constants.agg_sig_parent_additional_data.as_slice());
                     state.pkm_pairs.push((to_key(a, pk)?, msg.into()));
                 }
             }
             Condition::AggSigPuzzle(pk, msg) => {
-                spend.agg_sig_puzzle.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_puzzle
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
-                    msg.extend(a.atom(spend.puzzle_hash).as_ref());
+                    msg.extend(spend.puzzle_hash.as_ref());
                     msg.extend(constants.agg_sig_puzzle_additional_data.as_slice());
                     state.pkm_pairs.push((to_key(a, pk)?, msg.into()));
                 }
             }
             Condition::AggSigAmount(pk, msg) => {
-                spend.agg_sig_amount.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_amount
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
                     msg.extend(u64_to_bytes(spend.coin_amount).as_slice());
@@ -1444,31 +1502,37 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 }
             }
             Condition::AggSigPuzzleAmount(pk, msg) => {
-                spend.agg_sig_puzzle_amount.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_puzzle_amount
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
-                    msg.extend(a.atom(spend.puzzle_hash).as_ref());
+                    msg.extend(spend.puzzle_hash.as_ref());
                     msg.extend(u64_to_bytes(spend.coin_amount).as_slice());
                     msg.extend(constants.agg_sig_puzzle_amount_additional_data.as_slice());
                     state.pkm_pairs.push((to_key(a, pk)?, msg.into()));
                 }
             }
             Condition::AggSigParentAmount(pk, msg) => {
-                spend.agg_sig_parent_amount.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_parent_amount
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
-                    msg.extend(a.atom(spend.parent_id).as_ref());
+                    msg.extend(spend.parent_id.as_ref());
                     msg.extend(u64_to_bytes(spend.coin_amount).as_slice());
                     msg.extend(constants.agg_sig_parent_amount_additional_data.as_slice());
                     state.pkm_pairs.push((to_key(a, pk)?, msg.into()));
                 }
             }
             Condition::AggSigParentPuzzle(pk, msg) => {
-                spend.agg_sig_parent_puzzle.push((to_key(a, pk)?, msg));
+                spend
+                    .agg_sig_parent_puzzle
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     let mut msg = a.atom(msg).as_ref().to_vec();
-                    msg.extend(a.atom(spend.parent_id).as_ref());
-                    msg.extend(a.atom(spend.puzzle_hash).as_ref());
+                    msg.extend(spend.parent_id.as_ref());
+                    msg.extend(spend.puzzle_hash.as_ref());
                     msg.extend(constants.agg_sig_parent_puzzle_additional_data.as_slice());
                     state.pkm_pairs.push((to_key(a, pk)?, msg.into()));
                 }
@@ -1477,7 +1541,8 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 // AGG_SIG_UNSAFE messages are not allowed to end with the
                 // suffix added to other AGG_SIG_* conditions
                 check_agg_sig_unsafe_message(a, msg, constants)?;
-                ret.agg_sig_unsafe.push((to_key(a, pk)?, msg));
+                ret.agg_sig_unsafe
+                    .push((to_key(a, pk)?, a.atom(msg).as_ref().into()));
                 if !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE) {
                     state
                         .pkm_pairs
@@ -1496,37 +1561,20 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                let src = SpendId::from_self(
-                    src_mode,
-                    spend.parent_id,
-                    spend.puzzle_hash,
-                    spend.coin_amount,
-                    &spend.coin_id,
-                )?;
-                state.messages.push(Message {
-                    src,
-                    dst,
-                    msg,
-                    counter: 1,
-                });
+                let mut key = spend_message_key(src_mode, &spend)?;
+                dst.make_key(&mut key, a);
+                key.extend_from_slice(a.atom(msg).as_ref());
+                state.messages.push((key, 1));
             }
             Condition::ReceiveMessage(src, dst_mode, msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                let dst = SpendId::from_self(
-                    dst_mode,
-                    spend.parent_id,
-                    spend.puzzle_hash,
-                    spend.coin_amount,
-                    &spend.coin_id,
-                )?;
-                state.messages.push(Message {
-                    src,
-                    dst,
-                    msg,
-                    counter: -1,
-                });
+                let mut key = Vec::new();
+                src.make_key(&mut key, a);
+                key.extend(spend_message_key(dst_mode, &spend)?);
+                key.extend_from_slice(a.atom(msg).as_ref());
+                state.messages.push((key, -1));
             }
             Condition::SkipRelativeCondition => {
                 assert_not_ephemeral(&mut spend.flags, state, ret.spends.len());
@@ -1542,13 +1590,13 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
 }
 
 fn is_ephemeral(
-    a: &Allocator,
+    _a: &Allocator,
     spend_idx: usize,
     spent_ids: &HashMap<Arc<Bytes32>, usize>,
     spends: &[SpendConditions],
 ) -> bool {
     let spend = &spends[spend_idx];
-    let idx = match spent_ids.get(&Bytes32::try_from(a.atom(spend.parent_id).as_ref()).unwrap()) {
+    let idx = match spent_ids.get(&spend.parent_id) {
         None => {
             return false;
         }
@@ -1559,9 +1607,9 @@ fn is_ephemeral(
     // coins. Note that hint is not relevant for this lookup
     let parent_spend = &spends[idx];
     parent_spend.create_coin.contains(&NewCoin {
-        puzzle_hash: Bytes32::try_from(a.atom(spend.puzzle_hash).as_ref()).unwrap(),
+        puzzle_hash: spend.puzzle_hash,
         amount: spend.coin_amount,
-        hint: a.nil(),
+        hint: None,
     })
 }
 
@@ -1621,14 +1669,13 @@ pub fn parse_spends<V: SpendVisitor>(
         )?;
     }
 
-    V::post_process(a, &state, &mut ret)?;
+    V::post_process(&state, &mut ret)?;
     validate_conditions(a, &ret, &state, flags)?;
     validate_signature(&state, aggregate_signature, flags, bls_cache)?;
     ret.validated_signature = !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE);
 
     ret.cost = max_cost - cost_left;
-    ret.peak_atoms = a.peak_atom_count() as u32;
-    ret.peak_pairs = a.peak_pair_count() as u32;
+    ret.add_allocator_stats(a);
     Ok(ret)
 }
 
@@ -1673,25 +1720,14 @@ pub fn validate_conditions(
 
     // check concurrent spent assertions
     for coin_id in &state.assert_concurrent_spend {
-        if !state
-            .spent_coins
-            .contains_key(&Bytes32::try_from(a.atom(*coin_id).as_ref()).unwrap())
-        {
+        if !state.spent_coins.contains_key(coin_id) {
             return Err(ValidationErr::Err(ErrorCode::AssertConcurrentSpendFailed));
         }
     }
 
     if !state.assert_concurrent_puzzle.is_empty() {
-        let mut spent_phs = HashSet::<Bytes32>::with_capacity(state.spent_puzzles.len());
-
-        // expand all the spent puzzle hashes into a set, to allow
-        // fast lookups of all assertions
-        for ph in &state.spent_puzzles {
-            spent_phs.insert(a.atom(*ph).as_ref().try_into().unwrap());
-        }
-
         for puzzle_assert in &state.assert_concurrent_puzzle {
-            if !spent_phs.contains(&a.atom(*puzzle_assert).as_ref().try_into().unwrap()) {
+            if !state.spent_puzzles.contains(puzzle_assert) {
                 return Err(ValidationErr::Err(ErrorCode::AssertConcurrentPuzzleFailed));
             }
         }
@@ -1705,13 +1741,13 @@ pub fn validate_conditions(
         for (coin_id, announce) in &state.announce_coin {
             let mut hasher = Sha256::new();
             hasher.update(**coin_id);
-            hasher.update(a.atom(*announce));
+            hasher.update(announce);
             let announcement_id: [u8; 32] = hasher.finalize();
             announcements.insert(announcement_id.into());
         }
 
         for coin_assert in &state.assert_coin {
-            if !announcements.contains(&a.atom(*coin_assert).as_ref().try_into().unwrap()) {
+            if !announcements.contains(coin_assert) {
                 return Err(ValidationErr::Err(ErrorCode::AssertCoinAnnouncementFailed));
             }
         }
@@ -1738,14 +1774,14 @@ pub fn validate_conditions(
 
         for (puzzle_hash, announce) in &state.announce_puzzle {
             let mut hasher = Sha256::new();
-            hasher.update(a.atom(*puzzle_hash));
-            hasher.update(a.atom(*announce));
+            hasher.update(puzzle_hash);
+            hasher.update(announce);
             let announcement_id: [u8; 32] = hasher.finalize();
             announcements.insert(announcement_id.into());
         }
 
         for puzzle_assert in &state.assert_puzzle {
-            if !announcements.contains(&a.atom(*puzzle_assert).as_ref().try_into().unwrap()) {
+            if !announcements.contains(puzzle_assert) {
                 return Err(ValidationErr::Err(
                     ErrorCode::AssertPuzzleAnnouncementFailed,
                 ));
@@ -1760,8 +1796,8 @@ pub fn validate_conditions(
         // the right number of times.
         let mut messages = HashMap::<Vec<u8>, i32>::with_capacity(state.messages.len());
 
-        for msg in &state.messages {
-            *messages.entry(msg.make_key(a)).or_insert(0) += i32::from(msg.counter);
+        for (key, counter) in &state.messages {
+            *messages.entry(key.clone()).or_insert(0) += i32::from(*counter);
         }
 
         for count in messages.values() {
@@ -2128,7 +2164,7 @@ fn test_invalid_condition_args_terminator() {
     // we only look at the condition arguments the condition expects, any
     // additional arguments are ignored, including the terminator
     // ASSERT_SECONDS_RELATIVE
-    let (a, conds) = cond_test_flag(
+    let (_a, conds) = cond_test_flag(
         "((({h1} ({h2} (123 (((80 (50 8 ))))",
         ConsensusFlags::empty(),
     )
@@ -2138,7 +2174,7 @@ fn test_invalid_condition_args_terminator() {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, HAS_RELATIVE_CONDITION);
 
     assert_eq!(spend.seconds_relative, Some(50));
@@ -2159,7 +2195,7 @@ fn test_invalid_condition_args_terminator_mempool() {
 #[test]
 fn test_invalid_condition_list_terminator() {
     // ASSERT_SECONDS_RELATIVE
-    let (a, conds) = cond_test_flag(
+    let (_a, conds) = cond_test_flag(
         "((({h1} ({h2} (123 (((80 (50 8 ))))",
         ConsensusFlags::empty(),
     )
@@ -2169,7 +2205,7 @@ fn test_invalid_condition_list_terminator() {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, HAS_RELATIVE_CONDITION);
 
     assert_eq!(spend.seconds_relative, Some(50));
@@ -2385,7 +2421,7 @@ fn test_extra_arg(
         ErrorCode::InvalidCondition
     );
 
-    let (a, conds) = cond_test_sig(
+    let (_a, conds) = cond_test_sig(
         &format!(
             "((({{h1}} ({{h2}} (123 ((({} ({} ( 1337 ) {} ))))",
             condition as u8, arg, extra_cond
@@ -2412,7 +2448,7 @@ fn test_extra_arg(
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
 
     test(&conds, spend);
@@ -2457,7 +2493,7 @@ fn test_single_condition(
     #[case] arg: &str,
     #[case] test: impl Fn(&SpendBundleConditions, &SpendConditions),
 ) {
-    let (a, conds) = cond_test(&format!(
+    let (_a, conds) = cond_test(&format!(
         "((({{h1}} ({{h2}} (123 ((({} ({} )))))",
         condition as u8, arg
     ))
@@ -2466,7 +2502,7 @@ fn test_single_condition(
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
 
     test(&conds, spend);
@@ -2601,7 +2637,7 @@ fn test_multiple_conditions(
     #[case] test: impl Fn(&SpendBundleConditions, &SpendConditions),
 ) {
     let val = condition as u8;
-    let (a, conds) = cond_test(&format!(
+    let (_a, conds) = cond_test(&format!(
         "((({{h1}} ({{h2}} (1234 ((({val} (100 ) (({val} (503 ) (({val} (90 )))))"
     ))
     .unwrap();
@@ -2609,7 +2645,7 @@ fn test_multiple_conditions(
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 1234));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
 
     test(&conds, spend);
@@ -2660,13 +2696,13 @@ fn test_missing_arg(#[case] condition: ConditionOpcode) {
 #[test]
 fn test_single_height_relative_zero() {
     // ASSERT_HEIGHT_RELATIVE
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((82 (0 )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((82 (0 )))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, HAS_RELATIVE_CONDITION);
 
     assert_eq!(spend.height_relative, Some(0));
@@ -2718,13 +2754,13 @@ fn test_reserve_fee_insufficient_fee() {
 fn test_coin_announces_consume() {
     // CREATE_COIN_ANNOUNCEMENT
     // ASSERT_COIN_ANNOUNCEMENT
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((60 ({msg1} ) ((61 ({c11} )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((60 ({msg1} ) ((61 ({c11} )))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, 0);
 }
 
@@ -2732,16 +2768,16 @@ fn test_coin_announces_consume() {
 fn test_cross_coin_announces_consume() {
     // CREATE_COIN_ANNOUNCEMENT
     // ASSERT_COIN_ANNOUNCEMENT
-    let (a, conds) =
+    let (_a, conds) =
         cond_test("((({h1} ({h2} (123 (((60 ({msg1} ))) (({h2} ({h2} (123 (((61 ({c11} )))))")
             .unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 2);
     assert_eq!(*conds.spends[0].coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(conds.spends[0].puzzle_hash).as_ref(), H2);
+    assert_eq!(conds.spends[0].puzzle_hash.as_ref(), H2);
     assert_eq!(*conds.spends[1].coin_id, test_coin_id(H2, H2, 123));
-    assert_eq!(a.atom(conds.spends[1].puzzle_hash).as_ref(), H2);
+    assert_eq!(conds.spends[1].puzzle_hash.as_ref(), H2);
 }
 
 #[test]
@@ -2771,13 +2807,13 @@ fn test_coin_announce_mismatch() {
 fn test_puzzle_announces_consume() {
     // CREATE_PUZZLE_ANNOUNCEMENT
     // ASSERT_PUZZLE_ANNOUNCEMENT
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((62 ({msg1} ) ((63 ({p21} )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((62 ({msg1} ) ((63 ({p21} )))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, 0);
 }
 
@@ -2785,16 +2821,16 @@ fn test_puzzle_announces_consume() {
 fn test_cross_coin_puzzle_announces_consume() {
     // CREATE_PUZZLE_ANNOUNCEMENT
     // ASSERT_PUZZLE_ANNOUNCEMENT
-    let (a, conds) =
+    let (_a, conds) =
         cond_test("((({h1} ({h2} (123 (((62 ({msg1} ))) (({h2} ({h2} (123 (((63 ({p21} )))))")
             .unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 2);
     assert_eq!(*conds.spends[0].coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(conds.spends[0].puzzle_hash).as_ref(), H2);
+    assert_eq!(conds.spends[0].puzzle_hash.as_ref(), H2);
     assert_eq!(*conds.spends[1].coin_id, test_coin_id(H2, H2, 123));
-    assert_eq!(a.atom(conds.spends[1].puzzle_hash).as_ref(), H2);
+    assert_eq!(conds.spends[1].puzzle_hash.as_ref(), H2);
 }
 
 #[test]
@@ -2861,13 +2897,13 @@ fn test_single_assert_my_amount_overlong_mempool() {
 #[test]
 fn test_multiple_assert_my_amount() {
     // ASSERT_MY_AMOUNT
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((73 (123 ) ((73 (123 ) ))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((73 (123 ) ((73 (123 ) ))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, 0);
 }
 
@@ -2911,14 +2947,14 @@ fn test_single_assert_my_coin_id_overlong() {
 #[test]
 fn test_multiple_assert_my_coin_id() {
     // ASSERT_MY_COIN_ID
-    let (a, conds) =
+    let (_a, conds) =
         cond_test("((({h1} ({h2} (123 (((70 ({coin12} ) ((70 ({coin12} ) ))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, 0);
 }
 
@@ -2949,13 +2985,13 @@ fn test_multiple_assert_my_coin_id_mismatch() {
 #[test]
 fn test_multiple_assert_my_parent_coin_id() {
     // ASSERT_MY_PARENT_ID
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((71 ({h1} ) ((71 ({h1} ) ))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((71 ({h1} ) ((71 ({h1} ) ))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, 0);
 }
 
@@ -2985,7 +3021,7 @@ fn test_single_invalid_assert_my_parent_coin_id() {
 #[test]
 fn test_multiple_assert_my_puzzle_hash() {
     // ASSERT_MY_PUZZLEHASH
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((72 ({h2} ) ((72 ({h2} ) ))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((72 ({h2} ) ((72 ({h2} ) ))))").unwrap();
 
     assert_eq!(conds.cost, 0);
     assert_eq!(conds.spends.len(), 1);
@@ -2993,7 +3029,7 @@ fn test_multiple_assert_my_puzzle_hash() {
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags, 0);
 }
 
@@ -3023,7 +3059,7 @@ fn test_single_invalid_assert_my_puzzle_hash() {
 #[test]
 fn test_single_create_coin() {
     // CREATE_COIN
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 )))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3031,12 +3067,12 @@ fn test_single_create_coin() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint, a.nil());
+        assert_eq!(c.hint, None);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3044,7 +3080,7 @@ fn test_single_create_coin() {
 #[test]
 fn test_create_coin_max_amount() {
     // CREATE_COIN
-    let (a, conds) =
+    let (_a, conds) =
         cond_test("((({h1} ({h2} (0x00ffffffffffffffff (((51 ({h2} (0x00ffffffffffffffff )))))")
             .unwrap();
 
@@ -3054,12 +3090,12 @@ fn test_create_coin_max_amount() {
     assert_eq!(conds.addition_amount, 0xffff_ffff_ffff_ffff);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 0xffff_ffff_ffff_ffff));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 0xffff_ffff_ffff_ffff_u64);
-        assert_eq!(c.hint, a.nil());
+        assert_eq!(c.hint, None);
     }
     assert_eq!(spend.flags, ELIGIBLE_FOR_DEDUP | ELIGIBLE_FOR_FF);
 }
@@ -3112,7 +3148,7 @@ fn test_create_coin_invalid_puzzlehash() {
 #[test]
 fn test_create_coin_with_hint() {
     // CREATE_COIN
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({h1}) )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({h1}) )))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3120,12 +3156,12 @@ fn test_create_coin_with_hint() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(a.atom(c.hint).as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3134,7 +3170,7 @@ fn test_create_coin_with_hint() {
 fn test_create_coin_extra_arg() {
     // CREATE_COIN
     // extra args are allowed in non-mempool mode
-    let (a, conds) = cond_test_flag(
+    let (_a, conds) = cond_test_flag(
         "((({h1} ({h2} (123 (((51 ({h2} (42 (({h1}) (1337 )))))",
         ConsensusFlags::empty(),
     )
@@ -3146,12 +3182,12 @@ fn test_create_coin_extra_arg() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(a.atom(c.hint).as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3159,7 +3195,7 @@ fn test_create_coin_extra_arg() {
 #[test]
 fn test_create_coin_with_multiple_hints() {
     // CREATE_COIN
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({h1} ({h2}) )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({h1} ({h2}) )))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3167,12 +3203,12 @@ fn test_create_coin_with_multiple_hints() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(a.atom(c.hint).as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3181,7 +3217,7 @@ fn test_create_coin_with_multiple_hints() {
 fn test_create_coin_with_hint_as_atom() {
     // CREATE_COIN
     // the hint is supposed to be a list
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ({h1} )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ({h1} )))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3189,12 +3225,12 @@ fn test_create_coin_with_hint_as_atom() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint, a.nil());
+        assert_eq!(c.hint, None);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3202,7 +3238,7 @@ fn test_create_coin_with_hint_as_atom() {
 #[test]
 fn test_create_coin_with_invalid_hint_as_terminator() {
     // CREATE_COIN
-    let (a, conds) = cond_test_flag(
+    let (_a, conds) = cond_test_flag(
         "((({h1} ({h2} (123 (((51 ({h2} (42 {h1}))))",
         ConsensusFlags::empty(),
     )
@@ -3214,12 +3250,12 @@ fn test_create_coin_with_invalid_hint_as_terminator() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint, a.nil());
+        assert_eq!(c.hint, None);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3239,7 +3275,7 @@ fn test_create_coin_with_invalid_hint_as_terminator_mempool() {
 #[test]
 fn test_create_coin_with_short_hint() {
     // CREATE_COIN
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({msg1}))))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({msg1}))))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3247,13 +3283,13 @@ fn test_create_coin_with_short_hint() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
 
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(a.atom(c.hint).as_ref(), MSG1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), MSG1.to_vec());
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3261,7 +3297,7 @@ fn test_create_coin_with_short_hint() {
 #[test]
 fn test_create_coin_with_long_hint() {
     // CREATE_COIN
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ({long})))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ({long})))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3269,13 +3305,13 @@ fn test_create_coin_with_long_hint() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
 
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint, a.nil());
+        assert_eq!(c.hint, None);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3284,7 +3320,7 @@ fn test_create_coin_with_long_hint() {
 fn test_create_coin_with_pair_hint() {
     // CREATE_COIN
     // we only pick out the first element
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({h1} {h2} )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 (({h1} {h2} )))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3292,13 +3328,13 @@ fn test_create_coin_with_pair_hint() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
 
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(a.atom(c.hint).as_ref(), H1.to_vec());
+        assert_eq!(c.hint.as_ref().unwrap().as_ref(), H1.to_vec());
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3307,7 +3343,7 @@ fn test_create_coin_with_pair_hint() {
 fn test_create_coin_with_cons_hint() {
     // CREATE_COIN
     // if the first element is a cons-box, it's not a valid hint
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ((({h1} {h2}) )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ((({h1} {h2}) )))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST);
     assert_eq!(conds.spends.len(), 1);
@@ -3315,12 +3351,12 @@ fn test_create_coin_with_cons_hint() {
     assert_eq!(conds.addition_amount, 42);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 1);
     for c in &spend.create_coin {
         assert_eq!(c.puzzle_hash.as_ref(), H2);
         assert_eq!(c.amount, 42_u64);
-        assert_eq!(c.hint, a.nil());
+        assert_eq!(c.hint, None);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3328,7 +3364,7 @@ fn test_create_coin_with_cons_hint() {
 #[test]
 fn test_multiple_create_coin() {
     // CREATE_COIN
-    let (a, conds) =
+    let (_a, conds) =
         cond_test("((({h1} ({h2} (123 (((51 ({h2} (42 ) ((51 ({h2} (43 ) ))))").unwrap();
 
     assert_eq!(conds.cost, CREATE_COIN_COST * 2);
@@ -3337,18 +3373,18 @@ fn test_multiple_create_coin() {
     assert_eq!(conds.addition_amount, 42 + 43);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.create_coin.len(), 2);
 
     assert!(spend.create_coin.contains(&NewCoin {
         puzzle_hash: H2.into(),
         amount: 42_u64,
-        hint: a.nil()
+        hint: None
     }));
     assert!(spend.create_coin.contains(&NewCoin {
         puzzle_hash: H2.into(),
         amount: 43_u64,
-        hint: a.nil()
+        hint: None
     }));
     assert_eq!(spend.flags, 0);
 }
@@ -3407,7 +3443,7 @@ fn test_duplicate_create_coin_with_hint() {
 }
 
 #[cfg(test)]
-fn agg_sig_vec(c: ConditionOpcode, s: &SpendConditions) -> &[(PublicKey, NodePtr)] {
+fn agg_sig_vec(c: ConditionOpcode, s: &SpendConditions) -> &[(PublicKey, Bytes)] {
     match c {
         AGG_SIG_ME => &s.agg_sig_me,
         AGG_SIG_PARENT => &s.agg_sig_parent,
@@ -3436,7 +3472,7 @@ fn test_single_agg_sig_me(
     #[values(MEMPOOL_MODE, ConsensusFlags::empty())] mempool: ConsensusFlags,
 ) {
     let signature = sign_tx(H1, H2, 123, condition, MSG1);
-    let (a, conds) = cond_test_sig(
+    let (_a, conds) = cond_test_sig(
         &format!("((({{h1}} ({{h2}} (123 ((({condition} ({{pubkey}} ({{msg1}} )))))"),
         &signature,
         None,
@@ -3450,13 +3486,13 @@ fn test_single_agg_sig_me(
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
 
     let agg_sigs = agg_sig_vec(condition, spend);
     assert_eq!(agg_sigs.len(), 1);
     for c in agg_sigs {
         assert_eq!(c.0, PublicKey::from_bytes(PUBKEY).unwrap());
-        assert_eq!(a.atom(c.1).as_ref(), MSG1);
+        assert_eq!(c.1.as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3476,7 +3512,7 @@ fn test_duplicate_agg_sig(
 ) {
     // we cannot deduplicate AGG_SIG conditions. Their signatures will be
     // aggregated, and so must all copies of the public keys
-    let (a, conds) =
+    let (_a, conds) =
         cond_test_flag(&format!("((({{h1}} ({{h2}} (123 ((({} ({{pubkey}} ({{msg1}} ) (({} ({{pubkey}} ({{msg1}} ) ))))", condition as u8, condition as u8),
             mempool | ConsensusFlags::DONT_VALIDATE_SIGNATURE)
             .unwrap();
@@ -3487,13 +3523,13 @@ fn test_duplicate_agg_sig(
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
 
     let agg_sigs = agg_sig_vec(condition, spend);
     assert_eq!(agg_sigs.len(), 2);
     for c in agg_sigs {
         assert_eq!(c.0, PublicKey::from_bytes(PUBKEY).unwrap());
-        assert_eq!(a.atom(c.1).as_ref(), MSG1);
+        assert_eq!(c.1.as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3624,7 +3660,7 @@ fn test_single_agg_sig_unsafe() {
     // AGG_SIG_UNSAFE
     let signature = sign_tx(H1, H2, 123, 49, MSG1);
 
-    let (a, conds) = cond_test_sig(
+    let (_a, conds) = cond_test_sig(
         "((({h1} ({h2} (123 (((49 ({pubkey} ({msg1} )))))",
         &signature,
         None,
@@ -3638,11 +3674,11 @@ fn test_single_agg_sig_unsafe() {
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(conds.agg_sig_unsafe.len(), 1);
     for (pk, msg) in &conds.agg_sig_unsafe {
         assert_eq!(*pk, PublicKey::from_bytes(PUBKEY).unwrap());
-        assert_eq!(a.atom(*msg).as_ref(), MSG1);
+        assert_eq!(msg.as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3659,7 +3695,7 @@ fn test_single_agg_sig_unsafe() {
 #[case(AGG_SIG_PARENT_AMOUNT)]
 fn test_agg_sig_extra_arg(#[case] condition: ConditionOpcode) {
     // extra args are ignored in consensus mode
-    let (a, conds) = cond_test_flag(
+    let (_a, conds) = cond_test_flag(
         &format!(
             "((({{h1}} ({{h2}} (123 ((({} ({{pubkey}} ({{msg1}} ( 1337 ) ))))",
             condition as u8
@@ -3672,7 +3708,7 @@ fn test_agg_sig_extra_arg(#[case] condition: ConditionOpcode) {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
 
     if condition != AGG_SIG_UNSAFE {
@@ -3700,7 +3736,7 @@ fn test_agg_sig_unsafe_invalid_terminator() {
     // AGG_SIG_UNSAFE
     // in non-mempool mode, even an invalid terminator is allowed
     let signature = sign_tx(H1, H2, 123, 49, MSG1);
-    let (a, conds) = cond_test_sig(
+    let (_a, conds) = cond_test_sig(
         "((({h1} ({h2} (123 (((49 ({pubkey} ({msg1} 456 ))))",
         &signature,
         None,
@@ -3714,11 +3750,11 @@ fn test_agg_sig_unsafe_invalid_terminator() {
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(conds.agg_sig_unsafe.len(), 1);
     for (pk, msg) in &conds.agg_sig_unsafe {
         assert_eq!(*pk, PublicKey::from_bytes(PUBKEY).unwrap());
-        assert_eq!(a.atom(*msg).as_ref(), MSG1);
+        assert_eq!(msg.as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3729,7 +3765,7 @@ fn test_agg_sig_me_invalid_terminator() {
     // this has an invalid list terminator of the argument list. This is OK
     // according to the original consensus rules
     let signature = sign_tx(H1, H2, 123, 50, MSG1);
-    let (a, conds) = cond_test_sig(
+    let (_a, conds) = cond_test_sig(
         "((({h1} ({h2} (123 (((50 ({pubkey} ({msg1} 456 ))))",
         &signature,
         None,
@@ -3743,11 +3779,11 @@ fn test_agg_sig_me_invalid_terminator() {
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 1);
     for (pk, msg) in &conds.agg_sig_unsafe {
         assert_eq!(*pk, PublicKey::from_bytes(PUBKEY).unwrap());
-        assert_eq!(a.atom(*msg).as_ref(), MSG1);
+        assert_eq!(msg.as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3758,7 +3794,7 @@ fn test_duplicate_agg_sig_unsafe() {
     // these conditions may not be deduplicated
     let mut signature = sign_tx(H1, H2, 123, 49, MSG1);
     signature.aggregate(&sign_tx(H1, H2, 123, 49, MSG1));
-    let (a, conds) = cond_test_sig(
+    let (_a, conds) = cond_test_sig(
         "((({h1} ({h2} (123 (((49 ({pubkey} ({msg1} ) ((49 ({pubkey} ({msg1} ) ))))",
         &signature,
         None,
@@ -3772,11 +3808,11 @@ fn test_duplicate_agg_sig_unsafe() {
     assert_eq!(conds.addition_amount, 0);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(conds.agg_sig_unsafe.len(), 2);
     for (pk, msg) in &conds.agg_sig_unsafe {
         assert_eq!(*pk, PublicKey::from_bytes(PUBKEY).unwrap());
-        assert_eq!(a.atom(*msg).as_ref(), MSG1);
+        assert_eq!(msg.as_ref(), MSG1);
     }
     assert_eq!(spend.flags, 0);
 }
@@ -3818,11 +3854,11 @@ fn final_message(
 
     let coin = Coin::new(Bytes32::from(parent), Bytes32::from(puzzle), amount);
 
-    let mut a: Allocator = make_allocator(ConsensusFlags::LIMIT_HEAP);
+    let a: Allocator = make_allocator(ConsensusFlags::LIMIT_HEAP);
     let spend = SpendConditions::new(
-        a.new_atom(parent.as_slice()).expect("should pass"),
+        parent.into(),
         amount,
-        a.new_atom(puzzle.as_slice()).expect("test should pass"),
+        puzzle.into(),
         Arc::new(Bytes32::try_from(coin.coin_id()).expect("test should pass")),
         0, // clvm_cost
         0, // atom_count
@@ -3986,7 +4022,7 @@ fn test_double_spend() {
 #[test]
 fn test_remark() {
     // REMARK
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((1 )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((1 )))))").unwrap();
 
     // just make sure there are no constraints
     assert_eq!(conds.agg_sig_unsafe.len(), 0);
@@ -4001,7 +4037,7 @@ fn test_remark() {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, 0);
 }
@@ -4010,7 +4046,7 @@ fn test_remark() {
 fn test_remark_with_arg() {
     // REMARK, but with one unknown argument
     // unknown arguments are expected and always allowed
-    let (a, conds) = cond_test("((({h1} ({h2} (123 (((1 ( 42 )))))").unwrap();
+    let (_a, conds) = cond_test("((({h1} ({h2} (123 (((1 ( 42 )))))").unwrap();
 
     // just make sure there are no constraints
     assert_eq!(conds.agg_sig_unsafe.len(), 0);
@@ -4025,7 +4061,7 @@ fn test_remark_with_arg() {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, 0);
 }
@@ -4058,7 +4094,7 @@ fn test_concurrent_spend() {
     ];
 
     for test in test_cases {
-        let (a, conds) = cond_test(test).unwrap();
+        let (_a, conds) = cond_test(test).unwrap();
 
         // just make sure there are no constraints
         assert_eq!(conds.agg_sig_unsafe.len(), 0);
@@ -4073,13 +4109,13 @@ fn test_concurrent_spend() {
         assert_eq!(conds.spends.len(), 2);
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags, 0);
 
         let spend = &conds.spends[1];
         assert_eq!(*spend.coin_id, test_coin_id(H2, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags, 0);
     }
@@ -4132,7 +4168,7 @@ fn test_assert_concurrent_spend_self() {
     // ASSERT_CONCURRENT_SPEND
     // asserting ones own coin ID is always true
 
-    let (a, conds) = cond_test(
+    let (_a, conds) = cond_test(
         "(\
         (({h1} ({h2} (123 (((64 ({coin12} )))\
         ))",
@@ -4152,7 +4188,7 @@ fn test_assert_concurrent_spend_self() {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, 0);
 }
@@ -4185,7 +4221,7 @@ fn test_concurrent_puzzle() {
     ];
 
     for test in test_cases {
-        let (a, conds) = cond_test(test).unwrap();
+        let (_a, conds) = cond_test(test).unwrap();
 
         // just make sure there are no constraints
         assert_eq!(conds.agg_sig_unsafe.len(), 0);
@@ -4200,13 +4236,13 @@ fn test_concurrent_puzzle() {
         assert_eq!(conds.spends.len(), 2);
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+        assert_eq!(spend.puzzle_hash.as_ref(), H1);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags, 0);
 
         let spend = &conds.spends[1];
         assert_eq!(*spend.coin_id, test_coin_id(H2, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags, 0);
     }
@@ -4258,7 +4294,7 @@ fn test_assert_concurrent_puzzle_self() {
     // ASSERT_CONCURRENT_PUZZLE
     // asserting ones own puzzle hash is always true
 
-    let (a, conds) = cond_test(
+    let (_a, conds) = cond_test(
         "(\
         (({h1} ({h2} (123 (((65 ({h2} )))\
         ))",
@@ -4278,7 +4314,7 @@ fn test_assert_concurrent_puzzle_self() {
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, 0);
 }
@@ -4485,7 +4521,7 @@ fn test_impossible_constraints_single_spend(
         assert_eq!(cond_test(test).unwrap_err().error_code(), e);
     } else {
         // we don't expect any error
-        let (a, conds) = cond_test(test).unwrap();
+        let (_a, conds) = cond_test(test).unwrap();
         // just make sure there are no constraints
         assert_eq!(conds.agg_sig_unsafe.len(), 0);
         assert_eq!(conds.reserve_fee, 0);
@@ -4496,7 +4532,7 @@ fn test_impossible_constraints_single_spend(
         assert_eq!(conds.spends.len(), 1);
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+        assert_eq!(spend.puzzle_hash.as_ref(), H1);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
     }
@@ -4582,7 +4618,7 @@ fn test_impossible_constraints_separate_spends(
         assert_eq!(cond_test(test).unwrap_err().error_code(), e);
     } else {
         // we don't expect any error
-        let (a, conds) = cond_test(test).unwrap();
+        let (_a, conds) = cond_test(test).unwrap();
         // just make sure there are no constraints
         assert_eq!(conds.agg_sig_unsafe.len(), 0);
         assert_eq!(conds.reserve_fee, 0);
@@ -4593,13 +4629,13 @@ fn test_impossible_constraints_separate_spends(
         assert_eq!(conds.spends.len(), 2);
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+        assert_eq!(spend.puzzle_hash.as_ref(), H1);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
 
         let spend = &conds.spends[1];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
     }
@@ -4633,7 +4669,7 @@ fn test_multiple_my_birth_assertions(
     #[case] test: impl Fn(&SpendConditions),
 ) {
     let val = condition as u8;
-    let (a, conds) = cond_test(&format!(
+    let (_a, conds) = cond_test(&format!(
         "((({{h1}} ({{h2}} (1234 ((({val} (100 ) (({val} (100 ) (({val} (100 )))))"
     ))
     .unwrap();
@@ -4642,7 +4678,7 @@ fn test_multiple_my_birth_assertions(
     assert_eq!(conds.spends.len(), 1);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 1234));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
 
     test(spend);
@@ -4667,7 +4703,7 @@ fn test_ephemeral_non_ff_spend() {
            ))\
        ))";
     // we don't expect any error
-    let (a, conds) = cond_test(test).unwrap();
+    let (_a, conds) = cond_test(test).unwrap();
 
     // our spends don't add any additional constraints
     assert_eq!(conds.agg_sig_unsafe.len(), 0);
@@ -4682,7 +4718,7 @@ fn test_ephemeral_non_ff_spend() {
     assert_eq!(conds.spends.len(), 2);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+    assert_eq!(spend.puzzle_hash.as_ref(), H1);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, ELIGIBLE_FOR_DEDUP);
 
@@ -4691,7 +4727,7 @@ fn test_ephemeral_non_ff_spend() {
         *spend.coin_id,
         test_coin_id((&(*conds.spends[0].coin_id)).into(), H1, 123)
     );
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+    assert_eq!(spend.puzzle_hash.as_ref(), H1);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, 0);
 }
@@ -4711,7 +4747,7 @@ fn test_assert_ephemeral() {
            ))\
        ))";
     // we don't expect any error
-    let (a, conds) = cond_test(test).unwrap();
+    let (_a, conds) = cond_test(test).unwrap();
 
     // our spends don't add any additional constraints
     assert_eq!(conds.agg_sig_unsafe.len(), 0);
@@ -4726,7 +4762,7 @@ fn test_assert_ephemeral() {
     assert_eq!(conds.spends.len(), 2);
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+    assert_eq!(spend.puzzle_hash.as_ref(), H1);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, ELIGIBLE_FOR_DEDUP); // not ELIGIBLE_FOR_FF
 
@@ -4735,7 +4771,7 @@ fn test_assert_ephemeral() {
         *spend.coin_id,
         test_coin_id((&(*conds.spends[0].coin_id)).into(), H2, 123)
     );
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, 0);
 }
@@ -4760,11 +4796,11 @@ fn test_assert_ephemeral_no_ff() {
            ))\
        ))";
     // we don't expect any error
-    let (a, conds) = cond_test(test).unwrap();
+    let (_a, conds) = cond_test(test).unwrap();
 
     let spend = &conds.spends[0];
     assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+    assert_eq!(spend.puzzle_hash.as_ref(), H1);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, ELIGIBLE_FOR_DEDUP); // not ELIGIBLE_FOR_FF
     assert!((spend.flags & ELIGIBLE_FOR_FF) == 0);
@@ -4774,7 +4810,7 @@ fn test_assert_ephemeral_no_ff() {
         *spend.coin_id,
         test_coin_id((&(*conds.spends[0].coin_id)).into(), H2, 123)
     );
-    assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+    assert_eq!(spend.puzzle_hash.as_ref(), H2);
     assert_eq!(spend.agg_sig_me.len(), 0);
     assert_eq!(spend.flags, ELIGIBLE_FOR_DEDUP); // not ELIGIBLE_FOR_FF
     assert!((spend.flags & ELIGIBLE_FOR_FF) == 0);
@@ -4948,7 +4984,7 @@ fn test_relative_condition_on_ephemeral(
         assert_eq!(cond_test(&test).unwrap_err().error_code(), err);
     } else {
         // we don't expect any error
-        let (a, conds) = cond_test(&test).unwrap();
+        let (_a, conds) = cond_test(&test).unwrap();
 
         assert_eq!(conds.reserve_fee, 0);
         assert_eq!(conds.cost, CREATE_COIN_COST);
@@ -4956,7 +4992,7 @@ fn test_relative_condition_on_ephemeral(
         assert_eq!(conds.spends.len(), 2);
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H1, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+        assert_eq!(spend.puzzle_hash.as_ref(), H1);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags, ELIGIBLE_FOR_DEDUP);
 
@@ -4965,7 +5001,7 @@ fn test_relative_condition_on_ephemeral(
             *spend.coin_id,
             test_coin_id((&(*conds.spends[0].coin_id)).into(), H2, 123)
         );
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.agg_sig_me.len(), 0);
         assert_eq!(spend.flags & ELIGIBLE_FOR_DEDUP, 0);
     }
@@ -5629,13 +5665,13 @@ fn test_message_conditions_single_spend(#[case] test_case: &str, #[case] expect:
         Ex::Fail => false,
     };
 
-    if let Ok((a, conds)) = ret {
+    if let Ok((_a, conds)) = ret {
         assert!(expect_pass);
         assert_eq!(conds.cost, 0);
         assert_eq!(conds.spends.len(), 1);
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.flags, 0);
     } else if expect_pass {
         panic!("failed: {:?}", ret.unwrap_err().error_code());
@@ -6047,19 +6083,19 @@ fn test_message_conditions_two_spends(
         Ex::Fail => false,
     };
 
-    if let Ok((a, conds)) = ret {
+    if let Ok((_a, conds)) = ret {
         assert!(expect_pass);
         assert_eq!(conds.cost, 0);
         assert_eq!(conds.spends.len(), 2);
 
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.flags, 0);
 
         let spend = &conds.spends[1];
         assert_eq!(*spend.coin_id, test_coin_id(H2, H1, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+        assert_eq!(spend.puzzle_hash.as_ref(), H1);
         assert_eq!(spend.flags, 0);
     } else if expect_pass {
         panic!("failed: {:?}", ret.unwrap_err().error_code());
@@ -6112,7 +6148,7 @@ fn test_all_message_conditions() {
             ))\
         ))"
         );
-        let (a, conds) =
+        let (_a, conds) =
             cond_test_flag(&test, ConsensusFlags::empty()).expect("condition expected to pass");
 
         assert_eq!(conds.cost, 0);
@@ -6120,12 +6156,12 @@ fn test_all_message_conditions() {
 
         let spend = &conds.spends[0];
         assert_eq!(*spend.coin_id, test_coin_id(H1, H2, 123));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H2);
+        assert_eq!(spend.puzzle_hash.as_ref(), H2);
         assert_eq!(spend.flags, 0);
 
         let spend = &conds.spends[1];
         assert_eq!(*spend.coin_id, test_coin_id(H2, H1, 456));
-        assert_eq!(a.atom(spend.puzzle_hash).as_ref(), H1);
+        assert_eq!(spend.puzzle_hash.as_ref(), H1);
         assert_eq!(spend.flags, 0);
     }
 }

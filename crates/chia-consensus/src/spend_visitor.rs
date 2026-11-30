@@ -11,7 +11,6 @@ pub trait SpendVisitor {
     fn post_spend(&mut self, a: &Allocator, spend: &mut SpendConditions);
 
     fn post_process(
-        a: &Allocator,
         state: &ParseState,
         bundle: &mut SpendBundleConditions,
     ) -> Result<(), ValidationErr>;
