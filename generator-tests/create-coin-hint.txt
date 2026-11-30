@@ -10,4 +10,6 @@ removal_amount: 123
 addition_amount: 9
 atoms: 131
 pairs: 299
+peak-atoms: 131
+peak-pairs: 299
 heap: 164

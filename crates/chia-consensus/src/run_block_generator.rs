@@ -364,6 +364,8 @@ where
     ret.validated_signature = !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE);
 
     ret.cost = max_cost - cost_left;
+    ret.peak_atoms = a.peak_atom_count() as u32;
+    ret.peak_pairs = a.peak_pair_count() as u32;
     Ok((a, ret))
 }
 

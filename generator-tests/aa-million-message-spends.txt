@@ -17007,6 +17007,8 @@ removal_amount: 2091000
 addition_amount: 0
 atoms: 918190
 pairs: 41565718
+peak-atoms: 918190
+peak-pairs: 41565718
 heap: 1088046
 STRICT:
 FAILED: validation error: TooManySpends (149)

@@ -28,4 +28,6 @@ removal_amount: 6
 addition_amount: 6
 atoms: 5859
 pairs: 62300
+peak-atoms: 5859
+peak-pairs: 62300
 heap: 98631
