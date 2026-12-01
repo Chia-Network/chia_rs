@@ -26,7 +26,7 @@ use crate::validation_error::check_nil;
 use chia_bls::{BlsCache, PublicKey, Signature, aggregate_verify};
 use chia_protocol::{Bytes, Bytes32, Coin};
 use chia_sha2::Sha256;
-use clvmr::allocator::{Allocator, NodePtr, SExp};
+use clvmr::allocator::{Allocator, Atom, NodePtr, SExp};
 use clvmr::cost::Cost;
 use std::cmp::{max, min};
 use std::collections::{HashMap, HashSet};
@@ -955,20 +955,25 @@ impl SpendBundleConditions {
 
 #[derive(Default)]
 pub struct ParseState {
-    // hashing of the announcements is deferred until parsing is complete. This
-    // means less work up-front, in case parsing/validation fails
-    announce_coin: HashSet<(Arc<Bytes32>, Bytes)>,
-    announce_puzzle: HashSet<(Bytes32, Bytes)>,
+    // Store announcement IDs rather than payloads, avoiding payload copies for
+    // every coin or puzzle that creates an announcement.
+    announce_coin: HashSet<Bytes32>,
+    announce_puzzle: HashSet<Bytes32>,
 
     // the assert announcements are checked once everything has been parsed and
     // validated.
     assert_coin: HashSet<Bytes32>,
     assert_puzzle: HashSet<Bytes32>,
 
-    // These are just list of all the messages being sent or received. There's
-    // no deduplication. We defer resolving and checking the messages until
-    // after we're done parsing all conditions for all spends
-    messages: Vec<(Vec<u8>, i8)>,
+    // Store one copy of each distinct payload across all spends. Each value is
+    // a stable ID used in message keys instead of copying the payload.
+    message_payloads: HashMap<Vec<u8>, usize>,
+    // Store each distinct sender/receiver key once, even when it is used with
+    // many different payloads. Values are stable IDs assigned in insertion order.
+    message_endpoints: HashMap<Vec<u8>, usize>,
+    // Count sends minus receives. The tuple contains the IDs stored as values
+    // in message_endpoints and message_payloads, respectively, not map indices.
+    messages: HashMap<(usize, usize), i32>,
 
     // the assert concurrent spend coin IDs are inserted into this set and
     // checked once everything has been parsed.
@@ -1012,6 +1017,26 @@ pub struct ParseState {
     // TODO: We would probably save heap allocations by turning this into a
     // blst_pairing object.
     pub pkm_pairs: Vec<(PublicKey, Bytes)>,
+}
+
+impl ParseState {
+    fn record_message(&mut self, payload: &[u8], endpoints: &[u8], counter: i32) {
+        let payload_id = if let Some(id) = self.message_payloads.get(payload) {
+            *id
+        } else {
+            let id = self.message_payloads.len();
+            self.message_payloads.insert(payload.to_vec(), id);
+            id
+        };
+        let endpoint_id = if let Some(id) = self.message_endpoints.get(endpoints) {
+            *id
+        } else {
+            let id = self.message_endpoints.len();
+            self.message_endpoints.insert(endpoints.to_vec(), id);
+            id
+        };
+        *self.messages.entry((endpoint_id, payload_id)).or_default() += counter;
+    }
 }
 
 // returns (parent-id, puzzle-hash, amount, condition-list)
@@ -1126,12 +1151,16 @@ fn decrement(cnt: &mut u32) -> Result<(), ValidationErr> {
     }
 }
 
-fn spend_message_key(mode: u8, spend: &SpendConditions) -> Result<Vec<u8>, ValidationErr> {
+fn append_spend_fields(
+    mode: u8,
+    spend: &SpendConditions,
+    key: &mut Vec<u8>,
+) -> Result<(), ValidationErr> {
     use crate::messages::{AMOUNT, COINID, PARENT, PUZZLE};
     if mode > COINID {
         return Err(ValidationErr::Err(ErrorCode::InvalidMessageMode));
     }
-    let mut key = vec![mode];
+    key.push(mode);
     if mode == COINID {
         key.extend_from_slice(spend.coin_id.as_slice());
     } else {
@@ -1145,7 +1174,7 @@ fn spend_message_key(mode: u8, spend: &SpendConditions) -> Result<Vec<u8>, Valid
             key.extend_from_slice(&spend.coin_amount.to_be_bytes());
         }
     }
-    Ok(key)
+    Ok(())
 }
 
 fn to_key(a: &Allocator, pk: NodePtr) -> Result<PublicKey, ValidationErr> {
@@ -1171,6 +1200,11 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
     visitor: &mut V,
 ) -> Result<&'a mut SpendConditions, ValidationErr> {
     let mut announce_countdown: u32 = 1024;
+    let mut message_key = Vec::new();
+    // These borrow allocator data only until this spend has been parsed.
+    // Deduplicate by content before hashing announcement IDs.
+    let mut coin_announcements = HashSet::<Atom<'_>>::new();
+    let mut puzzle_announcements = HashSet::<Atom<'_>>::new();
 
     while let Some((mut c, next)) = next(a, iter)? {
         iter = next;
@@ -1425,17 +1459,13 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state
-                    .announce_coin
-                    .insert((spend.coin_id.clone(), a.atom(msg).as_ref().into()));
+                coin_announcements.insert(a.atom(msg));
             }
             Condition::CreatePuzzleAnnouncement(msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                state
-                    .announce_puzzle
-                    .insert((spend.puzzle_hash, a.atom(msg).as_ref().into()));
+                puzzle_announcements.insert(a.atom(msg));
             }
             Condition::AssertCoinAnnouncement(msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
@@ -1573,25 +1603,38 @@ pub fn parse_conditions<'a, V: SpendVisitor>(
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                let mut key = spend_message_key(src_mode, &spend)?;
-                dst.make_key(&mut key, a);
-                key.extend_from_slice(a.atom(msg).as_ref());
-                state.messages.push((key, 1));
+                message_key.clear();
+                append_spend_fields(src_mode, &spend, &mut message_key)?;
+                dst.make_key(&mut message_key, a);
+                state.record_message(a.atom(msg).as_ref(), &message_key, 1);
             }
             Condition::ReceiveMessage(src, dst_mode, msg) => {
                 if !flags.contains(ConsensusFlags::COST_CONDITIONS) {
                     decrement(&mut announce_countdown)?;
                 }
-                let mut key = Vec::new();
-                src.make_key(&mut key, a);
-                key.extend(spend_message_key(dst_mode, &spend)?);
-                key.extend_from_slice(a.atom(msg).as_ref());
-                state.messages.push((key, -1));
+                message_key.clear();
+                src.make_key(&mut message_key, a);
+                append_spend_fields(dst_mode, &spend, &mut message_key)?;
+                state.record_message(a.atom(msg).as_ref(), &message_key, -1);
             }
             Condition::SkipRelativeCondition => {
                 assert_not_ephemeral(&mut spend.flags, state, ret.spends.len());
             }
             Condition::Skip => {}
+        }
+    }
+
+    if !coin_announcements.is_empty() || !puzzle_announcements.is_empty() {
+        let mut hasher = Sha256::new();
+        for message in coin_announcements {
+            hasher.update(spend.coin_id.as_slice());
+            hasher.update(message.as_ref());
+            state.announce_coin.insert(hasher.finalize_reset().into());
+        }
+        for message in puzzle_announcements {
+            hasher.update(spend.puzzle_hash.as_slice());
+            hasher.update(message.as_ref());
+            state.announce_puzzle.insert(hasher.finalize_reset().into());
         }
     }
 
@@ -1745,23 +1788,9 @@ pub fn validate_conditions(
         }
     }
 
-    // check all the assert announcements
-    // if there are no asserts, there is no need to hash all the announcements
-    if !state.assert_coin.is_empty() {
-        let mut announcements = HashSet::<Bytes32>::with_capacity(state.announce_coin.len());
-
-        for (coin_id, announce) in &state.announce_coin {
-            let mut hasher = Sha256::new();
-            hasher.update(**coin_id);
-            hasher.update(announce);
-            let announcement_id: [u8; 32] = hasher.finalize();
-            announcements.insert(announcement_id.into());
-        }
-
-        for coin_assert in &state.assert_coin {
-            if !announcements.contains(coin_assert) {
-                return Err(ValidationErr::Err(ErrorCode::AssertCoinAnnouncementFailed));
-            }
+    for coin_assert in &state.assert_coin {
+        if !state.announce_coin.contains(coin_assert) {
+            return Err(ValidationErr::Err(ErrorCode::AssertCoinAnnouncementFailed));
         }
     }
 
@@ -1781,42 +1810,17 @@ pub fn validate_conditions(
         }
     }
 
-    if !state.assert_puzzle.is_empty() {
-        let mut announcements = HashSet::<Bytes32>::with_capacity(state.announce_puzzle.len());
-
-        for (puzzle_hash, announce) in &state.announce_puzzle {
-            let mut hasher = Sha256::new();
-            hasher.update(puzzle_hash);
-            hasher.update(announce);
-            let announcement_id: [u8; 32] = hasher.finalize();
-            announcements.insert(announcement_id.into());
-        }
-
-        for puzzle_assert in &state.assert_puzzle {
-            if !announcements.contains(puzzle_assert) {
-                return Err(ValidationErr::Err(
-                    ErrorCode::AssertPuzzleAnnouncementFailed,
-                ));
-            }
+    for puzzle_assert in &state.assert_puzzle {
+        if !state.announce_puzzle.contains(puzzle_assert) {
+            return Err(ValidationErr::Err(
+                ErrorCode::AssertPuzzleAnnouncementFailed,
+            ));
         }
     }
 
-    if !state.messages.is_empty() {
-        // the integers count the number of times the message has been sent
-        // minus the number of times it's been received. At the end we ensure
-        // all counters are 0, otherwise some message wasn't received or sent
-        // the right number of times.
-        let mut messages = HashMap::<Vec<u8>, i32>::with_capacity(state.messages.len());
-
-        for (key, counter) in &state.messages {
-            *messages.entry(key.clone()).or_insert(0) += i32::from(*counter);
-        }
-
-        for count in messages.values() {
-            if *count != 0 {
-                return Err(ValidationErr::Err(ErrorCode::MessageNotSentOrReceived));
-            }
-        }
+    // Each counter is sends minus receives across all spends.
+    if state.messages.values().any(|count| *count != 0) {
+        return Err(ValidationErr::Err(ErrorCode::MessageNotSentOrReceived));
     }
 
     // TODO: there may be more failures that can be detected early here, for
@@ -5690,6 +5694,237 @@ fn test_message_conditions_single_spend(#[case] test_case: &str, #[case] expect:
         println!("Error: {actual_err:?}");
         assert_eq!(ErrorCode::MessageNotSentOrReceived, actual_err);
     }
+}
+
+#[cfg(test)]
+#[rstest]
+fn test_repeated_message_counters(#[values(false, true)] receive_first: bool) {
+    let mut a = Allocator::new();
+    let checkpoint = a.checkpoint();
+    let mut state = ParseState::default();
+    let mut ret = SpendBundleConditions::default();
+    let flags = ConsensusFlags::COST_CONDITIONS;
+    let mut cost_left = TEST_CONSTANTS.max_block_cost_clvm;
+    let send = if receive_first {
+        RECEIVE_MESSAGE
+    } else {
+        SEND_MESSAGE
+    };
+    let receive = if receive_first {
+        SEND_MESSAGE
+    } else {
+        RECEIVE_MESSAGE
+    };
+    let sign = if receive_first { -1 } else { 1 };
+
+    // Repeated references to a maximum-size payload must retain a single key,
+    // even when a later spend recreates the payload after restoring a checkpoint.
+    for (index, (opcode, repetitions, expected_count)) in [
+        (send, 2048, 2048 * sign),
+        (receive, 2047, sign),
+        (receive, 1, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        a.restore_checkpoint(&checkpoint);
+        let parent = a.new_atom(&[u8::try_from(index).unwrap(); 32]).unwrap();
+        let puzzle_hash = a.new_atom(H1).unwrap();
+        let amount = a.nil();
+        let condition = (opcode, (0, (Bytes::from(vec![42; 1024]), 0)))
+            .to_clvm(&mut a)
+            .unwrap();
+        let mut conditions = a.nil();
+        for _ in 0..repetitions {
+            conditions = a.new_pair(condition, conditions).unwrap();
+        }
+        process_single_spend::<EmptyVisitor>(
+            &a,
+            &mut ret,
+            &mut state,
+            parent,
+            puzzle_hash,
+            amount,
+            conditions,
+            flags,
+            &mut cost_left,
+            0,
+            0,
+            0,
+            &TEST_CONSTANTS,
+        )
+        .unwrap();
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(state.message_payloads.len(), 1);
+        assert_eq!(state.message_endpoints.len(), 1);
+        assert_eq!(
+            state.messages.values().copied().next(),
+            Some(expected_count)
+        );
+        assert_eq!(
+            validate_conditions(&a, &ret, &state, flags).map_err(|e| e.error_code()),
+            if expected_count == 0 {
+                Ok(())
+            } else {
+                Err(ErrorCode::MessageNotSentOrReceived)
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+#[rstest]
+fn test_message_payloads_shared_across_spends(
+    #[values(SEND_MESSAGE, RECEIVE_MESSAGE)] opcode: ConditionOpcode,
+    #[values(false, true)] isolate: bool,
+) {
+    let mut a = Allocator::new();
+    let checkpoint = a.checkpoint();
+    let mut state = ParseState::default();
+    let mut ret = SpendBundleConditions::default();
+    let flags = ConsensusFlags::COST_CONDITIONS;
+    let mut cost_left = TEST_CONSTANTS.max_block_cost_clvm;
+    // Bind the current coin ID on the sending or receiving side, so the same
+    // payload has a different endpoint key for every spend.
+    let (mode, counter) = if opcode == SEND_MESSAGE {
+        (56, 1)
+    } else {
+        (7, -1)
+    };
+    for i in 0u8..64 {
+        if isolate {
+            a.restore_checkpoint(&checkpoint);
+        }
+        let parent = a.new_atom(&[i; 32]).unwrap();
+        let puzzle_hash = a.new_atom(H1).unwrap();
+        let mut conditions = a.nil();
+        for payload_id in 0u8..=255 {
+            // Recreate equal payloads in distinct allocator atoms, including
+            // after checkpoint restores. Sharing must be based on content.
+            let mut payload = vec![42; 1024];
+            payload[0] = payload_id;
+            let condition = (opcode, (mode, (Bytes::from(payload), 0)))
+                .to_clvm(&mut a)
+                .unwrap();
+            conditions = a.new_pair(condition, conditions).unwrap();
+        }
+        process_single_spend::<EmptyVisitor>(
+            &a,
+            &mut ret,
+            &mut state,
+            parent,
+            puzzle_hash,
+            a.nil(),
+            conditions,
+            flags,
+            &mut cost_left,
+            0,
+            0,
+            0,
+            &TEST_CONSTANTS,
+        )
+        .unwrap();
+    }
+    // 16,384 distinct message keys retain just 256 payload buffers and 64
+    // endpoint buffers, including when allocator checkpoints are restored.
+    assert_eq!(state.messages.len(), 64 * 256);
+    assert_eq!(state.message_payloads.len(), 256);
+    assert_eq!(state.message_endpoints.len(), 64);
+    assert_eq!(
+        state.message_payloads.keys().map(Vec::len).sum::<usize>(),
+        256 * 1024
+    );
+    assert!(state.messages.values().all(|count| *count == counter));
+    assert_eq!(
+        validate_conditions(&a, &ret, &state, flags)
+            .unwrap_err()
+            .error_code(),
+        ErrorCode::MessageNotSentOrReceived,
+    );
+}
+
+#[cfg(test)]
+#[rstest]
+fn test_announcement_payloads_not_retained(
+    #[values(CREATE_COIN_ANNOUNCEMENT, CREATE_PUZZLE_ANNOUNCEMENT)] opcode: ConditionOpcode,
+    #[values(false, true)] isolate: bool,
+) {
+    let mut a = Allocator::new();
+    let mut conditions = a.nil();
+    for payload_id in 0u8..=255 {
+        let mut payload = vec![42; 1024];
+        payload[0] = payload_id;
+        let condition = (opcode, (Bytes::from(payload), 0)).to_clvm(&mut a).unwrap();
+        // Duplicate announcements must still be deduplicated.
+        conditions = a.new_pair(condition, conditions).unwrap();
+        conditions = a.new_pair(condition, conditions).unwrap();
+    }
+    let checkpoint = a.checkpoint();
+    let mut state = ParseState::default();
+    let mut ret = SpendBundleConditions::default();
+    let flags = ConsensusFlags::COST_CONDITIONS;
+    let mut cost_left = TEST_CONSTANTS.max_block_cost_clvm;
+    for i in 0u8..64 {
+        if isolate {
+            a.restore_checkpoint(&checkpoint);
+        }
+        let parent = a.new_atom(&[i; 32]).unwrap();
+        let puzzle_hash = a.new_atom(&[i + 64; 32]).unwrap();
+        process_single_spend::<EmptyVisitor>(
+            &a,
+            &mut ret,
+            &mut state,
+            parent,
+            puzzle_hash,
+            a.nil(),
+            conditions,
+            flags,
+            &mut cost_left,
+            0,
+            0,
+            0,
+            &TEST_CONSTANTS,
+        )
+        .unwrap();
+    }
+    // Shared 1024-byte payloads across 64 origins retain only 32-byte IDs.
+    let (announcements, assertions, origin, error) = if opcode == CREATE_COIN_ANNOUNCEMENT {
+        (
+            &state.announce_coin,
+            &mut state.assert_coin,
+            ret.spends[0].coin_id.as_slice(),
+            ErrorCode::AssertCoinAnnouncementFailed,
+        )
+    } else {
+        (
+            &state.announce_puzzle,
+            &mut state.assert_puzzle,
+            ret.spends[0].puzzle_hash.as_slice(),
+            ErrorCode::AssertPuzzleAnnouncementFailed,
+        )
+    };
+    assert_eq!(announcements.len(), 64 * 256);
+    let mut payload = vec![42; 1024];
+    payload[0] = 0;
+    let expected_id: Bytes32 = <[u8; 32]>::try_from(hash_buf(origin, &payload))
+        .unwrap()
+        .into();
+    assert!(announcements.contains(&expected_id));
+    assertions.insert(expected_id);
+    validate_conditions(&a, &ret, &state, flags).unwrap();
+
+    let missing_id = Bytes32::from([0; 32]);
+    if opcode == CREATE_COIN_ANNOUNCEMENT {
+        state.assert_coin.insert(missing_id);
+    } else {
+        state.assert_puzzle.insert(missing_id);
+    }
+    assert_eq!(
+        validate_conditions(&a, &ret, &state, flags)
+            .unwrap_err()
+            .error_code(),
+        error
+    );
 }
 
 #[cfg(test)]
