@@ -120,4 +120,6 @@ removal_amount: 10823310274878
 addition_amount: 10823310274868
 atoms: 9018
 pairs: 85239
+peak-atoms: 9018
+peak-pairs: 85239
 heap: 116150

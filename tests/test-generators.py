@@ -66,6 +66,10 @@ def validate_except_cost(output1: str, output2: str) -> None:
             continue
         if l1.startswith("pairs: ") and l2.startswith("pairs: "):
             continue
+        if l1.startswith("peak-atoms: ") and l2.startswith("peak-atoms: "):
+            continue
+        if l1.startswith("peak-pairs: ") and l2.startswith("peak-pairs: "):
+            continue
         if l1.startswith("heap: ") and l2.startswith("heap: "):
             continue
         if l1.startswith("execution-cost:") and l2.startswith("execution-cost: "):

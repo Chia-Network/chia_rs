@@ -140,6 +140,8 @@ pub(crate) fn print_conditions(a: &Allocator, c: &SpendBundleConditions, a2: &Al
     writeln!(ret, "addition_amount: {}", c.addition_amount).unwrap();
     writeln!(ret, "atoms: {}", a2.atom_count()).unwrap();
     writeln!(ret, "pairs: {}", a2.pair_count()).unwrap();
+    writeln!(ret, "peak-atoms: {}", c.peak_atoms).unwrap();
+    writeln!(ret, "peak-pairs: {}", c.peak_pairs).unwrap();
     writeln!(ret, "heap: {}", a2.allocated_heap_size()).unwrap();
     ret
 }
@@ -245,6 +247,7 @@ pub(crate) fn print_diff(output: &str, expected: &str) {
 #[case("recursion-pairs")]
 #[case("unknown-condition")]
 #[case("duplicate-messages")]
+#[case("softfork-allocations")]
 #[case("non-quote-0001-start")]
 #[ignore = "expensive test, only run in release mode (--include-ignored)"]
 fn run_generator(#[case] name: &str) {
@@ -383,6 +386,8 @@ fn run_generator(#[case] name: &str) {
 
         let (expected_cost, output) = match &mut conds2 {
             Ok((a2, conditions)) => {
+                assert_eq!(conditions.peak_atoms, a2.peak_atom_count() as u32);
+                assert_eq!(conditions.peak_pairs, a2.peak_pair_count() as u32);
                 let cond_cost: u64 = conditions.spends.iter().map(|v| v.condition_cost).sum();
                 assert_eq!(cond_cost, conditions.condition_cost);
                 let exe_cost: u64 = conditions.spends.iter().map(|v| v.execution_cost).sum();
@@ -399,8 +404,15 @@ fn run_generator(#[case] name: &str) {
                     // order to print compatible output.
                     // these are the atoms and pairs that would have been
                     // allocated by the deserializer program
+                    let atoms_before = a2.atom_count();
+                    let pairs_before = a2.pair_count();
                     let _ = node_from_bytes(a2, &CHIALISP_DESERIALISATION).expect("deserializer");
                     a2.add_ghost_pair(2).expect("add_ghost_pair");
+                    // Treat the deserializer as present throughout execution.
+                    // Sampling the allocator peak after adding it could hide
+                    // allocations reclaimed earlier by a softfork guard.
+                    conditions.peak_atoms += (a2.atom_count() - atoms_before) as u32;
+                    conditions.peak_pairs += (a2.pair_count() - pairs_before) as u32;
                 }
                 (conditions.cost, print_conditions(a2, conditions, a2))
             }
@@ -445,6 +457,8 @@ fn run_generator(#[case] name: &str) {
                         // lower
                         conditions.cost = conds2_conditions.cost;
                         conditions.execution_cost = conds2_conditions.execution_cost;
+                        conditions.peak_atoms = conds2_conditions.peak_atoms;
+                        conditions.peak_pairs = conds2_conditions.peak_pairs;
                         for s in &conds2_conditions.spends {
                             for ms in &mut conditions.spends {
                                 if ms.coin_id == s.coin_id {

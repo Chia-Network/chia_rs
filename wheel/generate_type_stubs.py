@@ -700,6 +700,8 @@ def quality_string_from_proof(plot_id: bytes32, size: int, plot_strength: int, p
             "num_atoms: int",
             "num_pairs: int",
             "heap_size: int",
+            "peak_atoms: int",
+            "peak_pairs: int",
         ],
     )
 

@@ -73,6 +73,8 @@ def make_spend_bundle_conditions(
         555,
         666,
         999999,
+        777,
+        888,
     )
 
 

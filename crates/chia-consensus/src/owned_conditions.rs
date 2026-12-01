@@ -84,6 +84,10 @@ pub struct OwnedSpendBundleConditions {
     pub num_atoms: u32,
     pub num_pairs: u32,
     pub heap_size: u32,
+    /// Peak atom and pair counts, including ghost allocations, while validating
+    /// the spend bundle. These are not reset when allocations are reclaimed.
+    pub peak_atoms: u32,
+    pub peak_pairs: u32,
 }
 
 impl OwnedSpendConditions {
@@ -174,6 +178,8 @@ impl OwnedSpendBundleConditions {
             num_atoms: a.atom_count() as u32,
             num_pairs: a.pair_count() as u32,
             heap_size: a.allocated_heap_size() as u32,
+            peak_atoms: sb.peak_atoms,
+            peak_pairs: sb.peak_pairs,
         }
     }
 }
@@ -207,5 +213,83 @@ impl OwnedSpendBundleConditions {
         Err(PyNotImplementedError::new_err(
             "OwnedSpendBundleConditions does not support from_parent().",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::ordinary_reuse(false, false, (3, 1, 16), (4, 2))]
+    #[case::transparent_reuse(true, false, (5, 3, 16), (5, 3))]
+    #[case::ordinary_growth(false, true, (4, 1, 40), (4, 2))]
+    #[case::transparent_growth(true, true, (6, 3, 40), (6, 3))]
+    fn test_peak_allocations_survive_restore(
+        #[case] transparent: bool,
+        #[case] grow_again: bool,
+        #[case] counts: (u32, u32, u32),
+        #[case] peaks: (u32, u32),
+    ) {
+        let mut a = Allocator::new();
+        let checkpoint = a.checkpoint();
+        let transparent_checkpoint = a.transparent_checkpoint();
+
+        // Peak counters include small atoms and the initial nil and one atoms.
+        a.new_small_number(42).unwrap();
+        let atom = a.new_atom(&[0xff; 32]).unwrap();
+        a.new_pair(atom, a.nil()).unwrap();
+        a.new_pair(atom, atom).unwrap();
+
+        if transparent {
+            a.restore_transparent_checkpoint(&transparent_checkpoint);
+        } else {
+            a.restore_checkpoint(&checkpoint);
+        }
+        assert_eq!(a.allocated_atom_count(), 0);
+        assert_eq!(a.allocated_pair_count(), 0);
+        assert_eq!(a.allocated_heap_size(), 0);
+
+        // Reusing freed storage preserves peaks and existing ghost accounting.
+        let atom = a.new_atom(&[0xff; 16]).unwrap();
+        a.new_pair(atom, a.nil()).unwrap();
+        // Later allocations can raise the atom peak while the pair peak stays fixed.
+        if grow_again {
+            a.new_atom(&[0xff; 24]).unwrap();
+        }
+        let conditions = OwnedSpendBundleConditions::from(
+            &a,
+            SpendBundleConditions {
+                peak_atoms: a.peak_atom_count() as u32,
+                peak_pairs: a.peak_pair_count() as u32,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (
+                conditions.num_atoms,
+                conditions.num_pairs,
+                conditions.heap_size
+            ),
+            counts
+        );
+        assert_eq!((conditions.peak_atoms, conditions.peak_pairs), peaks);
+    }
+
+    #[test]
+    fn test_conversion_preserves_recorded_peaks() {
+        let mut a = Allocator::new();
+        let sb = SpendBundleConditions {
+            peak_atoms: a.peak_atom_count() as u32,
+            peak_pairs: a.peak_pair_count() as u32,
+            ..Default::default()
+        };
+        // Allocations made after validation must not change the recorded peaks.
+        let atom = a.new_atom(&[0xff; 32]).unwrap();
+        a.new_pair(atom, a.nil()).unwrap();
+        let conditions = OwnedSpendBundleConditions::from(&a, sb);
+        assert_eq!(conditions.peak_atoms, 2);
+        assert_eq!(conditions.peak_pairs, 0);
     }
 }

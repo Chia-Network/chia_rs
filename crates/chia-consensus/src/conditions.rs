@@ -922,6 +922,11 @@ pub struct SpendBundleConditions {
 
     // true if the block/spend bundle aggregate signature was validated
     pub validated_signature: bool,
+
+    /// Peak atom and pair counts over the validation allocator's lifetime,
+    /// including ghost allocations. Reclaiming allocations does not reset these.
+    pub peak_atoms: u32,
+    pub peak_pairs: u32,
 }
 
 #[derive(Default)]
@@ -1622,6 +1627,8 @@ pub fn parse_spends<V: SpendVisitor>(
     ret.validated_signature = !flags.contains(ConsensusFlags::DONT_VALIDATE_SIGNATURE);
 
     ret.cost = max_cost - cost_left;
+    ret.peak_atoms = a.peak_atom_count() as u32;
+    ret.peak_pairs = a.peak_pair_count() as u32;
     Ok(ret)
 }
 

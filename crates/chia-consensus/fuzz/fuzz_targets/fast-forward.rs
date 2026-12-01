@@ -128,6 +128,8 @@ fn run_puzzle(
         &mut visitor,
     )?;
     ret.cost = max_cost - cost_left;
+    ret.peak_atoms = a.peak_atom_count() as u32;
+    ret.peak_pairs = a.peak_pair_count() as u32;
     Ok(ret)
 }
 fn test_ff(

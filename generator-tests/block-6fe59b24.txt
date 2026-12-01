@@ -1747,4 +1747,6 @@ removal_amount: 416075094792296
 addition_amount: 416072436699482
 atoms: 62867
 pairs: 569688
+peak-atoms: 62867
+peak-pairs: 569688
 heap: 739354

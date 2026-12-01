@@ -172,6 +172,8 @@ pub fn run_spendbundle(
 
     assert!(max_cost >= cost_left);
     ret.cost = max_cost - cost_left;
+    ret.peak_atoms = a.peak_atom_count() as u32;
+    ret.peak_pairs = a.peak_pair_count() as u32;
     Ok((ret, state.pkm_pairs))
 }
 
@@ -474,6 +476,88 @@ mod tests {
         make_list(a, &items)
     }
 
+    #[rstest]
+    #[case(None)]
+    #[case(Some(Duration::from_secs(60)))]
+    fn test_peak_allocations_with_softfork(#[case] timeout: Option<Duration>) {
+        use crate::run_block_generator::run_block_generator;
+        use chia_protocol::{Coin, Program};
+        use clvmr::serde::node_to_bytes;
+
+        let mut builder = Allocator::new();
+        let nil = builder.nil();
+        let quote_nil = builder.new_pair(builder.one(), nil).unwrap();
+        let input = builder.new_atom(&[0xff; 32]).unwrap();
+        let quote_input = builder.new_pair(builder.one(), input).unwrap();
+        let hash = condition_node(&mut builder, 11, &[quote_input]);
+        let mut inner = quote_nil;
+        for _ in 0..32 {
+            inner = condition_node(&mut builder, 4, &[hash, inner]);
+        }
+        let dialect = ChiaDialect::new(ConsensusFlags::empty().to_clvm_flags());
+        let Reduction(inner_cost, _) =
+            run_program(&mut builder, &dialect, inner, nil, 11_000_000_000).unwrap();
+        // The softfork's declared cost includes the 140 cost to enter its guard.
+        let cost = builder.new_number((inner_cost + 140).into()).unwrap();
+        let quote_cost = builder.new_pair(builder.one(), cost).unwrap();
+        let quote_inner = builder.new_pair(builder.one(), inner).unwrap();
+        let puzzle = condition_node(
+            &mut builder,
+            36,
+            &[quote_cost, quote_nil, quote_inner, quote_nil],
+        );
+        let puzzle_hash = tree_hash(&builder, puzzle);
+        let puzzle_bytes = node_to_bytes(&builder, puzzle).unwrap();
+        let coin = Coin::new([0xff; 32].into(), puzzle_hash.into(), 1);
+        let bundle = SpendBundle::new(
+            vec![CoinSpend::new(
+                coin,
+                Program::from(puzzle_bytes),
+                Program::from(vec![0x80]),
+            )],
+            Signature::default(),
+        );
+        let flags = ConsensusFlags::DONT_VALIDATE_SIGNATURE;
+        let mut a = Allocator::new();
+        let (conditions, _) = run_spendbundle(
+            &mut a,
+            &bundle,
+            11_000_000_000,
+            flags,
+            &TEST_CONSTANTS,
+            timeout,
+        )
+        .unwrap();
+        assert_eq!(conditions.peak_atoms, a.peak_atom_count() as u32);
+        assert_eq!(conditions.peak_pairs, a.peak_pair_count() as u32);
+        assert!(conditions.peak_atoms > a.atom_count() as u32);
+        assert!(conditions.peak_pairs > a.pair_count() as u32);
+
+        let spend = &bundle.coin_spends[0];
+        let generator =
+            solution_generator([(coin, &spend.puzzle_reveal, &spend.solution)]).unwrap();
+        let block_refs: &[&[u8]] = &[];
+        for legacy in [false, true] {
+            let run = if legacy {
+                run_block_generator
+            } else {
+                run_block_generator2
+            };
+            let (a, conditions) = run(
+                &generator,
+                block_refs,
+                11_000_000_000,
+                flags,
+                &Signature::default(),
+                None,
+                &TEST_CONSTANTS,
+            )
+            .unwrap();
+            assert_eq!(conditions.peak_atoms, a.peak_atom_count() as u32);
+            assert_eq!(conditions.peak_pairs, a.peak_pair_count() as u32);
+        }
+    }
+
     // The identity puzzle (CLVM atom 1): returns its solution as output.
     const IDENTITY_PUZZLE: &[u8] = &[1];
 
@@ -728,6 +812,7 @@ mod tests {
     //#[case("recursion-pairs")]
     #[case("unknown-condition")]
     #[case("duplicate-messages")]
+    #[case("softfork-allocations")]
     #[ignore = "expensive test, only run in release mode (--include-ignored)"]
     fn run_generator(#[case] name: &str) {
         use crate::test_generators::{print_conditions, print_diff};
@@ -834,7 +919,9 @@ mod tests {
                 // lower
                 conditions.cost = block_cost;
                 conditions.execution_cost = execution_cost;
-                let (a2, _) = block_conds.as_ref().unwrap();
+                let (a2, block_conditions) = block_conds.as_ref().unwrap();
+                conditions.peak_atoms = block_conditions.peak_atoms;
+                conditions.peak_pairs = block_conditions.peak_pairs;
                 print_conditions(&a1, &conditions, a2)
             }
             Err(code) => {

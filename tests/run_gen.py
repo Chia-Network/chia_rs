@@ -202,6 +202,8 @@ def print_spend_bundle_conditions(result: SpendBundleConditions) -> str:
     ret += f"addition_amount: {result.addition_amount}\n"
     ret += f"atoms: {result.num_atoms}\n"
     ret += f"pairs: {result.num_pairs}\n"
+    ret += f"peak-atoms: {result.peak_atoms}\n"
+    ret += f"peak-pairs: {result.peak_pairs}\n"
     ret += f"heap: {result.heap_size}\n"
     return ret
 
