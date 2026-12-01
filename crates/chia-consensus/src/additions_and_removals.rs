@@ -117,7 +117,9 @@ where
             let hint =
                 if let Ok(((hint, _), _)) = <((NodePtr, NodePtr), NodePtr)>::from_clvm(&a, hint) {
                     if let SExp::Atom = a.sexp(hint) {
-                        if a.atom_len(hint) <= 32 {
+                        // Empty hints use the same None representation as the
+                        // conditions returned by run_block_generator2().
+                        if (1..=32).contains(&a.atom_len(hint)) {
                             Some(Into::<Bytes>::into(a.atom(hint).as_ref()))
                         } else {
                             None
@@ -275,6 +277,7 @@ mod test {
     }
 
     #[rstest]
+    #[case(0, false)]
     #[case(1, true)]
     #[case(32, true)]
     #[case(33, false)]
@@ -291,6 +294,24 @@ mod test {
         .unwrap();
         assert_eq!(additions.len(), 1);
         assert_eq!(additions[0].1.is_some(), expect_hint);
+
+        let (a, conditions) = run_block_generator2(
+            &generator,
+            no_blocks,
+            TEST_CONSTANTS.max_block_cost_clvm,
+            ConsensusFlags::DONT_VALIDATE_SIGNATURE,
+            &Signature::default(),
+            None,
+            &TEST_CONSTANTS,
+        )
+        .unwrap();
+        let output = conditions.spends[0].create_coin.iter().next().unwrap();
+        let hint = if output.hint != NodePtr::NIL && a.atom_len(output.hint) <= 32 {
+            Some(Into::<Bytes>::into(a.atom(output.hint).as_ref()))
+        } else {
+            None
+        };
+        assert_eq!(additions[0].1, hint);
     }
 
     #[test]
