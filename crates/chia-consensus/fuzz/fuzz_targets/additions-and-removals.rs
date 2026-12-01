@@ -58,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
                 puzzle_hash: add.puzzle_hash,
                 amount: add.amount,
             };
-            let hint = if a1.atom_len(add.hint) == 32 {
+            let hint = if (1..=32).contains(&a1.atom_len(add.hint)) {
                 Some(Into::<Bytes>::into(a1.atom(add.hint).as_ref()))
             } else {
                 None
