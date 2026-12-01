@@ -1,13 +1,12 @@
 use clap::Parser;
 
-use chia_bls::PublicKey;
 use chia_consensus::conditions::{NewCoin, SpendBundleConditions, SpendConditions};
 use chia_consensus::consensus_constants::TEST_CONSTANTS;
 use chia_consensus::flags::{ConsensusFlags, MEMPOOL_MODE};
 use chia_consensus::run_block_generator::{
     get_coinspends_for_trusted_block, run_block_generator, run_block_generator2,
 };
-use chia_protocol::{Bytes, Program};
+use chia_protocol::Program;
 use chia_tools::iterate_blocks;
 use clvmr::Allocator;
 use clvmr::serde::Serializer;
@@ -81,15 +80,6 @@ fn compare_new_coins(lhs: &HashSet<NewCoin>, rhs: &HashSet<NewCoin>) {
     }
 }
 
-fn compare_agg_sig(lhs: &Vec<(PublicKey, Bytes)>, rhs: &Vec<(PublicKey, Bytes)>) {
-    assert_eq!(lhs.len(), rhs.len());
-
-    for (l, r) in std::iter::zip(lhs, rhs) {
-        assert_eq!(l.0, r.0);
-        assert_eq!(l.1, r.1);
-    }
-}
-
 fn compare_spend(lhs: &SpendConditions, rhs: &SpendConditions) {
     assert_eq!(lhs.parent_id, rhs.parent_id);
     assert_eq!(lhs.coin_amount, rhs.coin_amount);
@@ -101,13 +91,13 @@ fn compare_spend(lhs: &SpendConditions, rhs: &SpendConditions) {
     assert_eq!(lhs.birth_height, rhs.birth_height);
     assert_eq!(lhs.birth_seconds, rhs.birth_seconds);
     compare_new_coins(&lhs.create_coin, &rhs.create_coin);
-    compare_agg_sig(&lhs.agg_sig_me, &rhs.agg_sig_me);
-    compare_agg_sig(&lhs.agg_sig_parent, &rhs.agg_sig_parent);
-    compare_agg_sig(&lhs.agg_sig_puzzle, &rhs.agg_sig_puzzle);
-    compare_agg_sig(&lhs.agg_sig_amount, &rhs.agg_sig_amount);
-    compare_agg_sig(&lhs.agg_sig_puzzle_amount, &rhs.agg_sig_puzzle_amount);
-    compare_agg_sig(&lhs.agg_sig_parent_amount, &rhs.agg_sig_parent_amount);
-    compare_agg_sig(&lhs.agg_sig_parent_puzzle, &rhs.agg_sig_parent_puzzle);
+    assert_eq!(lhs.agg_sig_me, rhs.agg_sig_me);
+    assert_eq!(lhs.agg_sig_parent, rhs.agg_sig_parent);
+    assert_eq!(lhs.agg_sig_puzzle, rhs.agg_sig_puzzle);
+    assert_eq!(lhs.agg_sig_amount, rhs.agg_sig_amount);
+    assert_eq!(lhs.agg_sig_puzzle_amount, rhs.agg_sig_puzzle_amount);
+    assert_eq!(lhs.agg_sig_parent_amount, rhs.agg_sig_parent_amount);
+    assert_eq!(lhs.agg_sig_parent_puzzle, rhs.agg_sig_parent_puzzle);
     assert_eq!(lhs.flags, rhs.flags);
     assert_eq!(lhs.puzzle_hash, rhs.puzzle_hash);
 }
@@ -125,7 +115,7 @@ fn compare(lhs: &SpendBundleConditions, rhs: &SpendBundleConditions) {
     assert_eq!(lhs.reserve_fee, rhs.reserve_fee);
     assert_eq!(lhs.height_absolute, rhs.height_absolute);
     assert_eq!(lhs.seconds_absolute, rhs.seconds_absolute);
-    compare_agg_sig(&lhs.agg_sig_unsafe, &rhs.agg_sig_unsafe);
+    assert_eq!(lhs.agg_sig_unsafe, rhs.agg_sig_unsafe);
     assert_eq!(lhs.before_height_absolute, rhs.before_height_absolute);
     assert_eq!(lhs.before_seconds_absolute, rhs.before_seconds_absolute);
     assert_eq!(lhs.cost, rhs.cost);
