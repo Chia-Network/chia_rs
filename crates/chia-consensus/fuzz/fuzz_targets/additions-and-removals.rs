@@ -8,7 +8,7 @@ use chia_protocol::{Bytes, Coin};
 use libfuzzer_sys::fuzz_target;
 use std::collections::HashSet;
 
-fuzz_target!(|data: &[u8]| {
+fn check(data: &[u8], flags: ConsensusFlags) {
     // additions_and_removals only work on trusted blocks, so if
     // run_block_generator2() fails, we can't call additions_and_removals() on it.
     let results =
@@ -18,7 +18,7 @@ fuzz_target!(|data: &[u8]| {
         data,
         [],
         110_000_000,
-        ConsensusFlags::DONT_VALIDATE_SIGNATURE,
+        ConsensusFlags::DONT_VALIDATE_SIGNATURE | flags,
         &Signature::default(),
         None,
         &TEST_CONSTANTS,
@@ -64,5 +64,11 @@ fuzz_target!(|data: &[u8]| {
 
     for r in &removals {
         assert!(expect_removals.contains(&r.1));
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    for flags in [ConsensusFlags::empty(), ConsensusFlags::ISOLATE_PUZZLES] {
+        check(data, flags);
     }
 });

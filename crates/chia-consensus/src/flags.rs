@@ -53,6 +53,10 @@ bitflags! {
         /// Limit the number of spends per block.
         const LIMIT_SPENDS = 0x200_0000;
 
+        /// Reset puzzle allocations between spends in run_block_generator2() and spend-bundle validation.
+        /// Active after hard fork 2; does not affect the legacy generator ROM.
+        const ISOLATE_PUZZLES = 0x400_0000;
+
         /// After the generator-identity hard fork, the generator field carries a
         /// serialized spend-list wrapper (serde_2026), which is parsed directly. It is
         /// validated from the INTERNED (canonical) tree so atom/pair limits and cost

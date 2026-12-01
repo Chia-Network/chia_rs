@@ -221,6 +221,9 @@ pub fn check_generator_node(
 ///
 /// Creates an allocator internally based on the consensus flags (using
 /// `make_allocator(flags)`). The returned conditions own their data.
+/// ISOLATE_PUZZLES restores the allocator to its post-generator checkpoint
+/// before each puzzle. Generator allocations remain charged, while allocations
+/// from earlier puzzles no longer count toward the allocation limits.
 #[allow(clippy::too_many_arguments)]
 pub fn run_block_generator2<GenBuf: AsRef<[u8]>, I: IntoIterator<Item = GenBuf>>(
     program: &[u8],
@@ -285,6 +288,11 @@ where
         subtract_cost(&mut cost_left, clvm_cost)?;
         (spend_list_wrapper, clvm_cost)
     };
+    // Keep the generator and every spend's inputs alive while allowing each
+    // puzzle's allocations (including ghost allocations) to be reclaimed.
+    let checkpoint = flags
+        .contains(ConsensusFlags::ISOLATE_PUZZLES)
+        .then(|| a.checkpoint());
     let all_spends = first(&a, spend_list_wrapper)?;
 
     let mut ret = SpendBundleConditions::default();
@@ -320,6 +328,9 @@ where
             return Err(ValidationErr::Err(ErrorCode::TooManySpends));
         }
         spends_left -= 1;
+        if let Some(checkpoint) = &checkpoint {
+            a.restore_checkpoint(checkpoint);
+        }
         // process the spend
         let [parent_id, puzzle, amount, solution, _spend_level_extra] =
             extract_n::<5>(&a, spend, ErrorCode::InvalidCondition)?;
@@ -659,6 +670,138 @@ mod tests {
         });
 
         solution_generator(spends).expect("solution_generator")
+    }
+
+    // Build a puzzle that allocates both its output hash and hint at runtime.
+    // Repeated spends share the same puzzle in back-reference/interned encodings.
+    fn allocating_generator(num_spends: usize, interned: bool) -> Vec<u8> {
+        use crate::solution_generator::{solution_generator_2026, solution_generator_backrefs};
+
+        fn call(a: &mut Allocator, op: u32, args: &[NodePtr]) -> NodePtr {
+            let mut list = vec![a.new_small_number(op).unwrap()];
+            list.extend_from_slice(args);
+            list.to_clvm(a).unwrap()
+        }
+        fn sha256(a: &mut Allocator, data: &[u8]) -> NodePtr {
+            let data = a.new_atom(data).unwrap();
+            let quoted = a.new_pair(a.one(), data).unwrap();
+            call(a, 11, &[quoted])
+        }
+
+        let mut a = Allocator::new();
+        let nil = a.new_pair(a.one(), a.nil()).unwrap();
+        let ph = sha256(&mut a, b"output puzzle hash");
+        let hint = sha256(&mut a, b"output hint");
+        let hint_list = call(&mut a, 4, &[hint, nil]);
+        let op = a.new_small_number(u32::from(CREATE_COIN)).unwrap();
+        let quoted_op = a.new_pair(a.one(), op).unwrap();
+        let mut condition = nil;
+        for arg in [hint_list, nil, ph, quoted_op] {
+            condition = call(&mut a, 4, &[arg, condition]);
+        }
+        let puzzle = call(&mut a, 4, &[condition, nil]);
+        let puzzle_hash = clvm_utils::tree_hash(&a, puzzle);
+        let puzzle = node_to_bytes(&a, puzzle).unwrap();
+        let spends = (0..num_spends).map(|i| {
+            let mut parent = [0; 32];
+            parent[..4].copy_from_slice(&u32::try_from(i).unwrap().to_be_bytes());
+            (
+                Coin::new(parent.into(), puzzle_hash.into(), 0),
+                puzzle.as_slice(),
+                &[0x80][..],
+            )
+        });
+        if interned {
+            solution_generator_2026(spends).unwrap()
+        } else {
+            solution_generator_backrefs(spends).unwrap()
+        }
+    }
+
+    #[rstest]
+    fn test_isolate_puzzles(
+        #[values(false, true)] interned: bool,
+        #[values(1, 3)] num_spends: usize,
+    ) {
+        use crate::owned_conditions::OwnedSpendBundleConditions;
+        use chia_sha2::Sha256;
+
+        let program = allocating_generator(num_spends, interned);
+        let mut flags = ConsensusFlags::DONT_VALIDATE_SIGNATURE | ConsensusFlags::LIMIT_HEAP;
+        if interned {
+            flags |= ConsensusFlags::INTERNED_SPEND_LIST;
+        }
+        let run = |flags| {
+            run_block_generator2::<&[u8], _>(
+                &program,
+                [],
+                11_000_000_000,
+                flags,
+                &Signature::default(),
+                None,
+                &TEST_CONSTANTS,
+            )
+            .unwrap()
+        };
+        let shared = run(flags);
+        let isolated = run(flags | ConsensusFlags::ISOLATE_PUZZLES);
+        assert_eq!(shared.cost, isolated.cost);
+        assert_eq!(shared.execution_cost, isolated.execution_cost);
+        assert_eq!(shared.condition_cost, isolated.condition_cost);
+        if num_spends > 1 {
+            // Physical and logical allocations from earlier puzzles are gone;
+            // transparent restores would keep charging ghost allocations.
+            assert!(isolated.heap_size < shared.heap_size);
+            assert!(isolated.allocated_pairs < shared.allocated_pairs);
+            assert!(isolated.num_atoms < shared.num_atoms);
+            assert!(isolated.num_pairs < shared.num_pairs);
+            assert!(isolated.peak_atoms < shared.peak_atoms);
+            assert!(isolated.peak_pairs < shared.peak_pairs);
+        } else {
+            assert_eq!(shared.heap_size, isolated.heap_size);
+            assert_eq!(shared.peak_atoms, isolated.peak_atoms);
+            assert_eq!(shared.peak_pairs, isolated.peak_pairs);
+        }
+        let shared = OwnedSpendBundleConditions::from(shared);
+        let isolated = OwnedSpendBundleConditions::from(isolated);
+        assert_eq!(shared.spends, isolated.spends);
+        assert_eq!(isolated.spends.len(), num_spends);
+        let mut hash = Sha256::new();
+        hash.update(b"output puzzle hash");
+        let expected_ph: Bytes32 = hash.finalize().into();
+        let mut hash = Sha256::new();
+        hash.update(b"output hint");
+        let expected_hint = hash.finalize().to_vec();
+        for spend in isolated.spends {
+            assert_eq!(spend.create_coin.len(), 1);
+            let (ph, amount, hint) = &spend.create_coin[0];
+            assert_eq!(*ph, expected_ph);
+            assert_eq!(*amount, 0);
+            assert_eq!(hint.as_ref().unwrap().as_slice(), expected_hint);
+        }
+    }
+
+    #[test]
+    fn test_isolate_puzzles_leaves_legacy_generator_unchanged() {
+        use crate::owned_conditions::OwnedSpendBundleConditions;
+
+        let program = allocating_generator(3, false);
+        let flags = ConsensusFlags::DONT_VALIDATE_SIGNATURE | ConsensusFlags::LIMIT_HEAP;
+        let run = |flags| {
+            OwnedSpendBundleConditions::from(
+                run_block_generator::<&[u8], _>(
+                    &program,
+                    [],
+                    11_000_000_000,
+                    flags,
+                    &Signature::default(),
+                    None,
+                    &TEST_CONSTANTS,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(run(flags), run(flags | ConsensusFlags::ISOLATE_PUZZLES));
     }
 
     #[rstest]

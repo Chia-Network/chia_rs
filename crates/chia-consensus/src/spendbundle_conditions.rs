@@ -107,9 +107,16 @@ pub fn run_spendbundle(
         return Err(ValidationErr::Err(ErrorCode::TooManySpends));
     }
 
+    // Preserve caller allocations while reclaiming each spend before the next one.
+    let checkpoint = flags
+        .contains(ConsensusFlags::ISOLATE_PUZZLES)
+        .then(|| a.checkpoint());
     let start = timeout.map(|_| Instant::now());
 
     for coin_spend in &spend_bundle.coin_spends {
+        if let Some(checkpoint) = &checkpoint {
+            a.restore_checkpoint(checkpoint);
+        }
         // process the spend
         let puz = node_from_bytes(a, coin_spend.puzzle_reveal.as_slice())?;
         let sol = node_from_bytes(a, coin_spend.solution.as_slice())?;
@@ -611,8 +618,8 @@ mod tests {
         node_to_bytes(&a2, list).unwrap()
     }
 
-    #[test]
-    fn test_cross_spend_validation_owns_values() {
+    #[rstest]
+    fn test_cross_spend_validation_owns_values(#[values(false, true)] isolate: bool) {
         use crate::opcodes::{
             ASSERT_COIN_ANNOUNCEMENT, ASSERT_CONCURRENT_PUZZLE, ASSERT_CONCURRENT_SPEND,
             ASSERT_EPHEMERAL, ASSERT_PUZZLE_ANNOUNCEMENT, CREATE_COIN_ANNOUNCEMENT,
@@ -667,7 +674,13 @@ mod tests {
             ],
             Signature::default(),
         );
-        let flags = MEMPOOL_MODE | ConsensusFlags::DONT_VALIDATE_SIGNATURE;
+        let flags = MEMPOOL_MODE
+            | ConsensusFlags::DONT_VALIDATE_SIGNATURE
+            | if isolate {
+                ConsensusFlags::ISOLATE_PUZZLES
+            } else {
+                ConsensusFlags::empty()
+            };
         let mut a = make_allocator(flags);
         let (conditions, _) =
             run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, None).unwrap();
@@ -1047,6 +1060,85 @@ mod tests {
             Program::from(IDENTITY_PUZZLE.to_vec()),
             Program::from(solution),
         )
+    }
+
+    #[rstest]
+    #[case(None)]
+    #[case(Some(Duration::from_secs(60)))]
+    fn test_isolate_spendbundle(#[case] timeout: Option<Duration>) {
+        let flags = MEMPOOL_MODE
+            | ConsensusFlags::DONT_VALIDATE_SIGNATURE
+            | ConsensusFlags::COMPUTE_FINGERPRINT;
+        let bundle = SpendBundle::new(
+            (1..=3).map(|i| make_bare_coin_spend([i; 32], 0)).collect(),
+            Signature::default(),
+        );
+        let (expected, expected_pairs) = run_spendbundle(
+            &mut Allocator::new(),
+            &bundle,
+            u64::MAX,
+            flags,
+            &TEST_CONSTANTS,
+            timeout,
+        )
+        .unwrap();
+        let mut a = Allocator::new_limited(160);
+        a.new_atom(&[0xff; 32]).unwrap();
+        assert!(matches!(
+            run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, timeout),
+            Err(ValidationErr::Eval(clvmr::error::EvalErr::OutOfMemory))
+        ));
+
+        let mut a = Allocator::new_limited(160);
+        let caller_atom = a.new_atom(&[0xff; 32]).unwrap();
+        let (conditions, pairs) = run_spendbundle(
+            &mut a,
+            &bundle,
+            u64::MAX,
+            flags | ConsensusFlags::ISOLATE_PUZZLES,
+            &TEST_CONSTANTS,
+            timeout,
+        )
+        .unwrap();
+        assert_eq!(a.atom(caller_atom).as_ref(), &[0xff; 32]);
+        assert_eq!(conditions.cost, expected.cost);
+        assert_eq!(pairs, expected_pairs);
+        assert_eq!(
+            crate::owned_conditions::OwnedSpendBundleConditions::from(conditions).spends,
+            crate::owned_conditions::OwnedSpendBundleConditions::from(expected).spends,
+        );
+    }
+
+    #[test]
+    fn test_isolate_spendbundle_preserves_peaks() {
+        let flags = MEMPOOL_MODE
+            | ConsensusFlags::DONT_VALIDATE_SIGNATURE
+            | ConsensusFlags::ISOLATE_PUZZLES;
+        // The first spend allocates more atoms and pairs than the final spend.
+        let first = make_coin_spend([1; 32], 0, &[]);
+        let first_bundle = SpendBundle::new(vec![first.clone()], Signature::default());
+        let (first_conditions, _) = run_spendbundle(
+            &mut Allocator::new(),
+            &first_bundle,
+            u64::MAX,
+            flags,
+            &TEST_CONSTANTS,
+            None,
+        )
+        .unwrap();
+        let bundle = SpendBundle::new(
+            vec![first, make_bare_coin_spend([2; 32], 0)],
+            Signature::default(),
+        );
+        let mut a = Allocator::new();
+        let (conditions, _) =
+            run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, None).unwrap();
+        assert_eq!(conditions.peak_atoms, first_conditions.peak_atoms);
+        assert_eq!(conditions.peak_pairs, first_conditions.peak_pairs);
+        assert_eq!(conditions.peak_atoms, a.peak_atom_count() as u32);
+        assert_eq!(conditions.peak_pairs, a.peak_pair_count() as u32);
+        assert!(conditions.peak_atoms > conditions.num_atoms);
+        assert!(conditions.peak_pairs > conditions.num_pairs);
     }
 
     #[rstest]
