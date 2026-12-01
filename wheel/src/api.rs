@@ -782,9 +782,13 @@ impl Prover {
 
     pub fn get_qualities_for_challenge(
         &self,
+        py: Python<'_>,
         challenge: Bytes32,
     ) -> PyResult<Vec<PlotQualityChain>> {
-        let qualities = self.0.get_qualities_for_challenge(&challenge.to_bytes())?;
+        // The harvester runs lookups on a thread pool. Release the GIL so that
+        // lookups on different plots run in parallel instead of on one core.
+        let challenge = challenge.to_bytes();
+        let qualities = py.detach(|| self.0.get_qualities_for_challenge(&challenge))?;
         Ok(qualities
             .into_iter()
             .map(|q| PlotQualityChain {

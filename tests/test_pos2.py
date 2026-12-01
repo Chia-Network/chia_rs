@@ -1,5 +1,7 @@
 import os
 import random
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import pytest
@@ -193,3 +195,46 @@ def test_validate_proof_v2_wrong_plot_index(name: str) -> None:
         )
         is None
     )
+
+
+def test_get_qualities_for_challenge_runs_in_parallel(tmp_path: Path) -> None:
+    # The harvester runs plot lookups on a thread pool. If the lookup holds the
+    # GIL, the threads serialize and the harvester uses only one core.
+    threads = 4
+    if (os.cpu_count() or 1) < 2:
+        pytest.skip("parallelism needs at least 2 cores")
+
+    strength = 2
+    k = 20
+    plot_index = uint16(0)
+    meta_group = uint8(0)
+    plot_group_id = compute_plot_group_id_v2(uint8(strength), PLOT_PK, POOL_PK, None)
+    memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
+    plot_path = str(tmp_path / "parallel.gplot")
+    create_v2_single_plot_group(
+        plot_path, k, strength, plot_group_id, plot_index, meta_group, memo
+    )
+    prover = Prover(plot_path)
+
+    rng = random.Random(1)
+    challenges = [bytes32.random(rng) for _ in range(2000)]
+
+    def lookup(challenge: bytes32) -> list[tuple[int, list[int]]]:
+        return [
+            (q.plot_index, list(q.chain.fragments))
+            for q in prover.get_qualities_for_challenge(challenge)
+        ]
+
+    # The serial pass also loads the plot file into the page cache.
+    expected = [lookup(c) for c in challenges]
+    assert any(expected)
+
+    wall_start = time.perf_counter()
+    cpu_start = time.process_time()
+    with ThreadPoolExecutor(threads) as executor:
+        results = list(executor.map(lookup, challenges))
+    cores_used = (time.process_time() - cpu_start) / (time.perf_counter() - wall_start)
+
+    assert results == expected
+    # Holding the GIL caps this at 1.0.
+    assert cores_used > 1.5, f"lookups used {cores_used:.2f} cores on {threads} threads"
