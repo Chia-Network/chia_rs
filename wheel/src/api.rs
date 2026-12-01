@@ -66,7 +66,7 @@ use pyo3::types::PyTuple;
 use pyo3::types::{PyBytes, PyDict};
 use pyo3::types::{PyList, PySequence};
 use pyo3::wrap_pyfunction;
-use std::path::Path;
+use std::path::PathBuf;
 
 use std::iter::zip;
 use std::time::{Duration, Instant};
@@ -745,6 +745,7 @@ pub fn py_is_canonical_serialization(buf: &[u8]) -> bool {
 #[allow(clippy::too_many_arguments)]
 #[pyo3::pyfunction]
 pub fn create_v2_single_plot_group(
+    py: Python<'_>,
     filename: &str,
     k: u8,
     strength: u8,
@@ -753,15 +754,22 @@ pub fn create_v2_single_plot_group(
     meta_group: u8,
     memo: &[u8],
 ) -> PyResult<()> {
-    Ok(chia_pos2::create_v2_single_plot_group(
-        Path::new(filename),
-        k,
-        strength,
-        &plot_group_id.to_bytes(),
-        plot_index,
-        meta_group,
-        memo,
-    )?)
+    // Plotting takes seconds to minutes. Copy the arguments out of Python
+    // memory and release the GIL while it runs.
+    let filename = PathBuf::from(filename);
+    let plot_group_id = plot_group_id.to_bytes();
+    let memo = memo.to_vec();
+    Ok(py.detach(|| {
+        chia_pos2::create_v2_single_plot_group(
+            &filename,
+            k,
+            strength,
+            &plot_group_id,
+            plot_index,
+            meta_group,
+            &memo,
+        )
+    })?)
 }
 
 #[pyclass(get_all)]
@@ -776,8 +784,11 @@ pub struct Prover(chia_pos2::Prover);
 #[pymethods]
 impl Prover {
     #[new]
-    pub fn new(plot_path: &str) -> PyResult<Self> {
-        Ok(Self(chia_pos2::Prover::new(Path::new(plot_path))?))
+    pub fn new(py: Python<'_>, plot_path: &str) -> PyResult<Self> {
+        // The harvester loads plots on a thread pool, and reading the header
+        // is disk I/O. Release the GIL so that loads run in parallel.
+        let plot_path = PathBuf::from(plot_path);
+        Ok(Self(py.detach(|| chia_pos2::Prover::new(&plot_path))?))
     }
 
     pub fn get_qualities_for_challenge(
@@ -875,15 +886,20 @@ pub fn validate_proof_v2(
 }
 
 #[pyo3::pyfunction]
-pub fn solve_proof(fragments: &PartialProof, plot_id: Bytes32, strength: u8, k: u8) -> Vec<u8> {
-    chia_pos2::solve_proof(
-        &chia_pos2::QualityChain {
-            chain_links: fragments.fragments,
-        },
-        &plot_id.to_bytes(),
-        k,
-        strength,
-    )
+pub fn solve_proof(
+    py: Python<'_>,
+    fragments: &PartialProof,
+    plot_id: Bytes32,
+    strength: u8,
+    k: u8,
+) -> Vec<u8> {
+    // Solving takes seconds. Release the GIL so that the farmer and harvester
+    // keep running while it runs.
+    let quality_chain = chia_pos2::QualityChain {
+        chain_links: fragments.fragments,
+    };
+    let plot_id = plot_id.to_bytes();
+    py.detach(|| chia_pos2::solve_proof(&quality_chain, &plot_id, k, strength))
 }
 
 /// Converts full proof bytes to quality string (does not validate the proof).

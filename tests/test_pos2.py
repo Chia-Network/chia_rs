@@ -1,8 +1,9 @@
-import os
 import random
+import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import Callable, Optional
 
 import pytest
 from pathlib import Path
@@ -197,44 +198,139 @@ def test_validate_proof_v2_wrong_plot_index(name: str) -> None:
     )
 
 
-def test_get_qualities_for_challenge_runs_in_parallel(tmp_path: Path) -> None:
-    # The harvester runs plot lookups on a thread pool. If the lookup holds the
-    # GIL, the threads serialize and the harvester uses only one core.
-    threads = 4
-    if (os.cpu_count() or 1) < 2:
-        pytest.skip("parallelism needs at least 2 cores")
-
-    strength = 2
-    k = 20
-    plot_index = uint16(0)
-    meta_group = uint8(0)
-    plot_group_id = compute_plot_group_id_v2(uint8(strength), PLOT_PK, POOL_PK, None)
+@pytest.fixture(scope="module")
+def k20_plot(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Prover]:
+    plot_path = str(tmp_path_factory.mktemp("pos2") / "k20.gplot")
+    plot_group_id = compute_plot_group_id_v2(uint8(2), PLOT_PK, POOL_PK, None)
     memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
-    plot_path = str(tmp_path / "parallel.gplot")
     create_v2_single_plot_group(
-        plot_path, k, strength, plot_group_id, plot_index, meta_group, memo
+        plot_path, 20, 2, plot_group_id, uint16(0), uint8(0), memo
     )
-    prover = Prover(plot_path)
+    return plot_path, Prover(plot_path)
 
-    rng = random.Random(1)
-    challenges = [bytes32.random(rng) for _ in range(2000)]
 
-    def lookup(challenge: bytes32) -> list[tuple[int, list[int]]]:
-        return [
+def lookups(
+    prover: Prover, challenges: list[bytes32]
+) -> list[list[tuple[int, list[int]]]]:
+    return [
+        [
             (q.plot_index, list(q.chain.fragments))
             for q in prover.get_qualities_for_challenge(challenge)
         ]
+        for challenge in challenges
+    ]
 
-    # The serial pass also loads the plot file into the page cache.
-    expected = [lookup(c) for c in challenges]
+
+SWITCH_INTERVAL = 30.0
+
+
+def other_thread_runs_during(call: Callable[[], object]) -> int:
+    # Returns how many times another Python thread ran while call() ran.
+    # The long switch interval stops the interpreter from taking the GIL away
+    # from call() for SWITCH_INTERVAL seconds. So if call() holds the GIL, the
+    # count is 0 regardless of free cores. This is a regression check, not a
+    # proof: each test runs enough native work that a call which releases the
+    # GIL gives a count well above 0.
+    if getattr(sys, "_is_gil_enabled", lambda: True)() is False:
+        pytest.skip("the GIL is disabled, so other threads always run")
+    runs = 0
+    stop = threading.Event()
+    started = threading.Event()
+
+    def heartbeat() -> None:
+        nonlocal runs
+        started.set()
+        while not stop.is_set():
+            runs += 1
+            time.sleep(0.0005)
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(SWITCH_INTERVAL)
+    try:
+        thread = threading.Thread(target=heartbeat)
+        thread.start()
+        try:
+            started.wait()
+            before = runs
+            start = time.monotonic()
+            call()
+            elapsed = time.monotonic() - start
+            during = runs - before
+        finally:
+            stop.set()
+            thread.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    # After SWITCH_INTERVAL the interpreter can hand the GIL to the heartbeat
+    # even if call() holds it, so the count would prove nothing.
+    assert elapsed < SWITCH_INTERVAL / 2, f"call took {elapsed:.1f}s"
+    return during
+
+
+def test_get_qualities_for_challenge_concurrent_calls(
+    k20_plot: tuple[str, Prover],
+) -> None:
+    # The harvester calls one Prover from several threads at once.
+    _, prover = k20_plot
+    rng = random.Random(1)
+    challenges = [bytes32.random(rng) for _ in range(200)]
+    expected = lookups(prover, challenges)
     assert any(expected)
-
-    wall_start = time.perf_counter()
-    cpu_start = time.process_time()
-    with ThreadPoolExecutor(threads) as executor:
-        results = list(executor.map(lookup, challenges))
-    cores_used = (time.process_time() - cpu_start) / (time.perf_counter() - wall_start)
-
+    with ThreadPoolExecutor(4) as executor:
+        results = list(executor.map(lambda c: lookups(prover, [c])[0], challenges))
     assert results == expected
-    # Holding the GIL caps this at 1.0.
-    assert cores_used > 1.5, f"lookups used {cores_used:.2f} cores on {threads} threads"
+
+
+def test_get_qualities_for_challenge_releases_gil(k20_plot: tuple[str, Prover]) -> None:
+    _, prover = k20_plot
+    rng = random.Random(2)
+    challenges = [bytes32.random(rng) for _ in range(200)]
+    assert other_thread_runs_during(lambda: lookups(prover, challenges)) > 0
+
+
+def test_solve_proof_releases_gil(k20_plot: tuple[str, Prover]) -> None:
+    _, prover = k20_plot
+    rng = random.Random(3)
+    chain = None
+    while chain is None:
+        qualities = prover.get_qualities_for_challenge(bytes32.random(rng))
+        if qualities:
+            chain = qualities[0]
+    plot_id = prover.plot_id_for_index(chain.plot_index)
+    proofs: list[bytes] = []
+    assert (
+        other_thread_runs_during(
+            lambda: proofs.extend(
+                solve_proof(chain.chain, plot_id, 2, 20) for _ in range(5)
+            )
+        )
+        > 0
+    )
+    assert all(len(proof) == 20 * 128 // 8 for proof in proofs)
+
+
+def test_prover_new_releases_gil(k20_plot: tuple[str, Prover]) -> None:
+    plot_path, prover = k20_plot
+    provers: list[Prover] = []
+    assert (
+        other_thread_runs_during(
+            lambda: provers.extend(Prover(plot_path) for _ in range(2000))
+        )
+        > 0
+    )
+    assert provers[-1].plot_group_id() == prover.plot_group_id()
+
+
+def test_create_v2_single_plot_group_releases_gil(tmp_path: Path) -> None:
+    plot_path = str(tmp_path / "created.gplot")
+    plot_group_id = compute_plot_group_id_v2(uint8(2), PLOT_PK, POOL_PK, None)
+    memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
+    assert (
+        other_thread_runs_during(
+            lambda: create_v2_single_plot_group(
+                plot_path, 20, 2, plot_group_id, uint16(0), uint8(0), memo
+            )
+        )
+        > 0
+    )
+    assert Prover(plot_path).plot_group_id() == plot_group_id
