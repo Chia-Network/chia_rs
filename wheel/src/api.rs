@@ -782,9 +782,10 @@ impl Prover {
 
     pub fn get_qualities_for_challenge(
         &self,
+        py: Python<'_>,
         challenge: Bytes32,
     ) -> PyResult<Vec<PlotQualityChain>> {
-        let qualities = self.0.get_qualities_for_challenge(&challenge.to_bytes())?;
+        let qualities = py.detach(|| self.0.get_qualities_for_challenge(&challenge.to_bytes()))?;
         Ok(qualities
             .into_iter()
             .map(|q| PlotQualityChain {
@@ -871,15 +872,23 @@ pub fn validate_proof_v2(
 }
 
 #[pyo3::pyfunction]
-pub fn solve_proof(fragments: &PartialProof, plot_id: Bytes32, strength: u8, k: u8) -> Vec<u8> {
-    chia_pos2::solve_proof(
-        &chia_pos2::QualityChain {
-            chain_links: fragments.fragments,
-        },
-        &plot_id.to_bytes(),
-        k,
-        strength,
-    )
+pub fn solve_proof(
+    py: Python<'_>,
+    fragments: &PartialProof,
+    plot_id: Bytes32,
+    strength: u8,
+    k: u8,
+) -> Vec<u8> {
+    py.detach(|| {
+        chia_pos2::solve_proof(
+            &chia_pos2::QualityChain {
+                chain_links: fragments.fragments,
+            },
+            &plot_id.to_bytes(),
+            k,
+            strength,
+        )
+    })
 }
 
 /// Converts full proof bytes to quality string (does not validate the proof).
