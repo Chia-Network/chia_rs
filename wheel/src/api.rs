@@ -796,10 +796,7 @@ impl Prover {
         py: Python<'_>,
         challenge: Bytes32,
     ) -> PyResult<Vec<PlotQualityChain>> {
-        // The harvester runs lookups on a thread pool. Release the GIL so that
-        // lookups on different plots run in parallel instead of on one core.
-        let challenge = challenge.to_bytes();
-        let qualities = py.detach(|| self.0.get_qualities_for_challenge(&challenge))?;
+        let qualities = py.detach(|| self.0.get_qualities_for_challenge(&challenge.to_bytes()))?;
         Ok(qualities
             .into_iter()
             .map(|q| PlotQualityChain {
@@ -893,13 +890,16 @@ pub fn solve_proof(
     strength: u8,
     k: u8,
 ) -> Vec<u8> {
-    // Solving takes seconds. Release the GIL so that the farmer and harvester
-    // keep running while it runs.
-    let quality_chain = chia_pos2::QualityChain {
-        chain_links: fragments.fragments,
-    };
-    let plot_id = plot_id.to_bytes();
-    py.detach(|| chia_pos2::solve_proof(&quality_chain, &plot_id, k, strength))
+    py.detach(|| {
+        chia_pos2::solve_proof(
+            &chia_pos2::QualityChain {
+                chain_links: fragments.fragments,
+            },
+            &plot_id.to_bytes(),
+            k,
+            strength,
+        )
+    })
 }
 
 /// Converts full proof bytes to quality string (does not validate the proof).
