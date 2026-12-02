@@ -319,7 +319,7 @@ features that are validated:
                     } else {
                         ConsensusFlags::empty()
                     };
-                let (_a, conditions) = block_runner(
+                let conditions = block_runner(
                     generator,
                     &block_refs,
                     ti.cost,

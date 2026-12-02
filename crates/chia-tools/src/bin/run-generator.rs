@@ -68,7 +68,7 @@ fn main() {
     let elapsed = start.elapsed();
 
     match result {
-        Ok((allocator, conditions)) => {
+        Ok(conditions) => {
             let byte_cost = conditions
                 .cost
                 .saturating_sub(conditions.execution_cost)
@@ -78,9 +78,9 @@ fn main() {
             println!("  execution_cost: {}", conditions.execution_cost);
             println!("  condition_cost: {}", conditions.condition_cost);
             println!("  byte_cost: {byte_cost}");
-            println!("allocated_atoms: {}", allocator.allocated_atom_count());
-            println!("allocated_pairs: {}", allocator.allocated_pair_count());
-            println!("allocated_heap: {}", allocator.allocated_heap_size());
+            println!("allocated_atoms: {}", conditions.allocated_atoms);
+            println!("allocated_pairs: {}", conditions.allocated_pairs);
+            println!("allocated_heap: {}", conditions.heap_size);
             println!("time: {elapsed:.3?}");
             let nanos = elapsed.as_nanos() as f64;
             let clvm_cost = conditions.execution_cost + conditions.condition_cost;

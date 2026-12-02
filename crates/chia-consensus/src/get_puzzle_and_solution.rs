@@ -231,7 +231,7 @@ mod test {
         let generator = hex::decode(generator).expect("invalid hex encoded generator");
 
         let blocks: &[&[u8]] = &[];
-        let (a, conds) = run_block_generator2(
+        let conds = run_block_generator2(
             &generator,
             blocks,
             MAX_COST,
@@ -262,11 +262,7 @@ mod test {
             let (puzzle, solution) = get_puzzle_and_solution_for_coin(
                 &a2,
                 result,
-                &Coin::new(
-                    a.atom(s.parent_id).as_ref().try_into().unwrap(),
-                    a.atom(s.puzzle_hash).as_ref().try_into().unwrap(),
-                    s.coin_amount,
-                ),
+                &Coin::new(s.parent_id, s.puzzle_hash, s.coin_amount),
             )
             .expect("get_puzzle_and_solution_for_coin");
 

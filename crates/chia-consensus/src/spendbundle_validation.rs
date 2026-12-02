@@ -34,7 +34,7 @@ pub fn validate_clvm_and_signature(
         constants,
         Some(timeout),
     )?;
-    let conditions = OwnedSpendBundleConditions::from(&a, sbc);
+    let conditions = OwnedSpendBundleConditions::from(sbc);
 
     if start.elapsed() >= timeout {
         return Err(ValidationErr::Err(ErrorCode::Timeout));
@@ -104,7 +104,8 @@ pub fn get_flags_for_height_and_constants(
             | ConsensusFlags::ENABLE_SECP_OPS
             | ConsensusFlags::NEW_COST_MODEL
             | ConsensusFlags::RELAXED_BLS
-            | ConsensusFlags::INTERNED_SPEND_LIST;
+            | ConsensusFlags::INTERNED_SPEND_LIST
+            | ConsensusFlags::ISOLATE_PUZZLES;
     } else if prev_tx_height >= constants.soft_fork8_height {
         // once the hard fork activates, we no longer disable the operators
         flags |= ConsensusFlags::DISABLE_OP;
@@ -295,6 +296,7 @@ mod tests {
             .union(ConsensusFlags::CANONICAL_INTS)
             .union(ConsensusFlags::LIMIT_SPENDS)
             .union(ConsensusFlags::INTERNED_SPEND_LIST)
+            .union(ConsensusFlags::ISOLATE_PUZZLES)
     )]
     #[case(
         u32::MAX,
@@ -307,6 +309,7 @@ mod tests {
             .union(ConsensusFlags::CANONICAL_INTS)
             .union(ConsensusFlags::LIMIT_SPENDS)
             .union(ConsensusFlags::INTERNED_SPEND_LIST)
+            .union(ConsensusFlags::ISOLATE_PUZZLES)
     )]
     fn test_get_flags_at_forks(#[case] prev_tx_height: u32, #[case] expected: ConsensusFlags) {
         assert_eq!(
@@ -333,6 +336,10 @@ mod tests {
         let has_interned_generator = expected.contains(ConsensusFlags::INTERNED_SPEND_LIST);
         let expected_interned_generator = prev_tx_height >= FORK_CONSTANTS.hard_fork2_height;
         assert_eq!(has_interned_generator, expected_interned_generator);
+        assert_eq!(
+            expected.contains(ConsensusFlags::ISOLATE_PUZZLES),
+            prev_tx_height >= FORK_CONSTANTS.hard_fork2_height,
+        );
     }
 
     #[test]
@@ -478,23 +485,40 @@ ff843B9ACA00\
             AGG_SIG_ME
         )]
         cond: ConditionOpcode,
+        #[values(false, true)] isolate: bool,
+        #[values(1, 2)] num_spends: u8,
     ) {
         let (pk, sk) = keys();
 
         // ((<cond> <pk> "hello"))
         let solution = mk_agg_sig_solution(cond, &pk);
 
-        let spend = mk_spend(&[1_u8], &solution);
-        let sig = mk_agg_sig(cond, &sk, &spend, b"hello");
+        let spends: Vec<_> = (0..num_spends)
+            .map(|i| {
+                let mut spend = mk_spend(&[1_u8], &solution);
+                spend.coin.parent_coin_info = [i; 32].into();
+                spend
+            })
+            .collect();
+        let sig = chia_bls::aggregate(
+            spends
+                .iter()
+                .map(|spend| mk_agg_sig(cond, &sk, spend, b"hello")),
+        );
         let spend_bundle = SpendBundle {
-            coin_spends: vec![spend],
+            coin_spends: spends,
             aggregated_signature: sig,
         };
         validate_clvm_and_signature(
             &spend_bundle,
             TEST_CONSTANTS.max_block_cost_clvm,
             &TEST_CONSTANTS,
-            MEMPOOL_MODE,
+            MEMPOOL_MODE
+                | if isolate {
+                    ConsensusFlags::ISOLATE_PUZZLES
+                } else {
+                    ConsensusFlags::empty()
+                },
             Duration::MAX,
         )
         .expect("SpendBundle should be valid for this test");

@@ -418,10 +418,7 @@ mod tests {
         let block2 = FullBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
         assert_eq!(block2.version, 0);
-        assert_eq!(
-            block2.transactions_generator.as_ref().unwrap().as_ref(),
-            generator.as_ref()
-        );
+        assert_eq!(block2.transactions_generator.as_ref().unwrap(), &generator);
         assert_eq!(block2.transactions_generator_ref_list, vec![100, 200]);
         assert!(block2.transactions_generator_buffer.is_none());
         assert_eq!(block2.to_bytes().unwrap(), buf);

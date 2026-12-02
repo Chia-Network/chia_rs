@@ -401,7 +401,7 @@ mod tests {
                 - (calculate_generator_length(&bundle.coin_spends) as u64 - 2)
                     * TEST_CONSTANTS.cost_per_byte;
 
-            let mut conds = OwnedSpendBundleConditions::from(&a, conds);
+            let mut conds = OwnedSpendBundleConditions::from(conds);
             for s in &mut conds.spends {
                 // when running a block in consensus mode, we don't bother
                 // establishing whether a spend is eligible for dedup or not.
@@ -479,7 +479,7 @@ mod tests {
                 //fs::write(format!("../../{seed}.generator"), generator.as_slice())
                 //    .expect("write generator");
 
-                let (a, conds) = run_block_generator2::<&[u8], _>(
+                let conds = run_block_generator2::<&[u8], _>(
                     generator.as_slice(),
                     [],
                     TEST_CONSTANTS.max_block_cost_clvm,
@@ -490,7 +490,7 @@ mod tests {
                 )
                 .expect("run_block_generator2");
                 assert_eq!(conds.cost, cost);
-                let mut conds = OwnedSpendBundleConditions::from(&a, conds);
+                let mut conds = OwnedSpendBundleConditions::from(conds);
 
                 assert_eq!(conds.spends.len(), spends.len());
                 conds.spends.sort_by_key(|s| s.coin_id);

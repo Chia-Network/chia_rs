@@ -172,19 +172,17 @@ mod tests {
             }
             _ => {}
         }
-        let mut a: Allocator = make_allocator(ConsensusFlags::LIMIT_HEAP);
         let spend = SpendConditions::new(
-            a.new_atom(parent_id.as_slice()).expect("should pass"),
+            parent_id.as_slice().try_into().unwrap(),
             coin_amount,
-            a.new_atom(puzzle_hash.as_slice())
-                .expect("test should pass"),
+            puzzle_hash.as_slice().try_into().unwrap(),
             Arc::new(Bytes32::try_from(coin.coin_id()).expect("test should pass")),
             0,
             0,
             0,
         );
 
-        let spend = OwnedSpendConditions::from(&a, spend);
+        let spend = OwnedSpendConditions::from(spend);
 
         make_aggsig_final_message(opcode, &mut msg, &spend, &TEST_CONSTANTS);
         assert_eq!(msg, expected_result);

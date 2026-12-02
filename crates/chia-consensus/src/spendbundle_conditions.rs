@@ -107,9 +107,16 @@ pub fn run_spendbundle(
         return Err(ValidationErr::Err(ErrorCode::TooManySpends));
     }
 
+    // Preserve caller allocations while reclaiming each spend before the next one.
+    let checkpoint = flags
+        .contains(ConsensusFlags::ISOLATE_PUZZLES)
+        .then(|| a.checkpoint());
     let start = timeout.map(|_| Instant::now());
 
     for coin_spend in &spend_bundle.coin_spends {
+        if let Some(checkpoint) = &checkpoint {
+            a.restore_checkpoint(checkpoint);
+        }
         // process the spend
         let puz = node_from_bytes(a, coin_spend.puzzle_reveal.as_slice())?;
         let sol = node_from_bytes(a, coin_spend.solution.as_slice())?;
@@ -167,13 +174,12 @@ pub fn run_spendbundle(
         }
     }
 
-    MempoolVisitor::post_process(a, &state, &mut ret)?;
+    MempoolVisitor::post_process(&state, &mut ret)?;
     validate_conditions(a, &ret, &state, flags)?;
 
     assert!(max_cost >= cost_left);
     ret.cost = max_cost - cost_left;
-    ret.peak_atoms = a.peak_atom_count() as u32;
-    ret.peak_pairs = a.peak_pair_count() as u32;
+    ret.add_allocator_stats(a);
     Ok((ret, state.pkm_pairs))
 }
 
@@ -311,7 +317,7 @@ mod tests {
         });
         let program = solution_generator(program_spends).expect("solution_generator failed");
         let blocks: &[&[u8]] = &[];
-        let (_, block_conds) = run_block_generator2(
+        let block_conds = run_block_generator2(
             program.as_slice(),
             blocks,
             11_000_000_000,
@@ -543,7 +549,7 @@ mod tests {
             } else {
                 run_block_generator2
             };
-            let (a, conditions) = run(
+            let conditions = run(
                 &generator,
                 block_refs,
                 11_000_000_000,
@@ -553,8 +559,8 @@ mod tests {
                 &TEST_CONSTANTS,
             )
             .unwrap();
-            assert_eq!(conditions.peak_atoms, a.peak_atom_count() as u32);
-            assert_eq!(conditions.peak_pairs, a.peak_pair_count() as u32);
+            assert!(conditions.peak_atoms >= conditions.num_atoms);
+            assert!(conditions.peak_pairs >= conditions.num_pairs);
         }
     }
 
@@ -610,6 +616,101 @@ mod tests {
         }
         let list = make_list(&mut a2, &items);
         node_to_bytes(&a2, list).unwrap()
+    }
+
+    #[rstest]
+    fn test_cross_spend_validation_owns_values(#[values(false, true)] isolate: bool) {
+        use crate::opcodes::{
+            ASSERT_COIN_ANNOUNCEMENT, ASSERT_CONCURRENT_PUZZLE, ASSERT_CONCURRENT_SPEND,
+            ASSERT_EPHEMERAL, ASSERT_PUZZLE_ANNOUNCEMENT, CREATE_COIN_ANNOUNCEMENT,
+            CREATE_PUZZLE_ANNOUNCEMENT, RECEIVE_MESSAGE, SEND_MESSAGE,
+        };
+        use chia_sha2::Sha256;
+
+        let first = make_coin_spend([1; 32], 10, &[]);
+        let first_id = first.coin.coin_id();
+        let second = make_coin_spend(first_id.into(), 10, &[]);
+        let second_id = second.coin.coin_id();
+        let mut a = Allocator::new();
+        let msg = a.new_atom(b"cross-spend message").unwrap();
+        let mode = a.new_number(63.into()).unwrap();
+        let first_node = a.new_atom(first_id.as_slice()).unwrap();
+        let second_node = a.new_atom(second_id.as_slice()).unwrap();
+        let ph = a.new_atom(&identity_puzzle_hash()).unwrap();
+        let mut hash = Sha256::new();
+        hash.update(first_id);
+        hash.update(b"cross-spend message");
+        let coin_announcement = a.new_atom(&hash.finalize()).unwrap();
+        let mut hash = Sha256::new();
+        hash.update(identity_puzzle_hash());
+        hash.update(b"cross-spend message");
+        let puzzle_announcement = a.new_atom(&hash.finalize()).unwrap();
+
+        let sender = [
+            serialize_condition(CREATE_COIN_ANNOUNCEMENT, &[msg], &a),
+            serialize_condition(CREATE_PUZZLE_ANNOUNCEMENT, &[msg], &a),
+            serialize_condition(ASSERT_CONCURRENT_SPEND, &[second_node], &a),
+            serialize_condition(SEND_MESSAGE, &[mode, msg, second_node], &a),
+        ];
+        let receiver = [
+            serialize_condition(ASSERT_COIN_ANNOUNCEMENT, &[coin_announcement], &a),
+            serialize_condition(ASSERT_PUZZLE_ANNOUNCEMENT, &[puzzle_announcement], &a),
+            serialize_condition(ASSERT_CONCURRENT_PUZZLE, &[ph], &a),
+            serialize_condition(ASSERT_EPHEMERAL, &[], &a),
+            serialize_condition(RECEIVE_MESSAGE, &[mode, msg, first_node], &a),
+        ];
+        let bundle = SpendBundle::new(
+            vec![
+                make_coin_spend(
+                    [1; 32],
+                    10,
+                    &sender.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                ),
+                make_coin_spend(
+                    first_id.into(),
+                    10,
+                    &receiver.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                ),
+            ],
+            Signature::default(),
+        );
+        let flags = MEMPOOL_MODE
+            | ConsensusFlags::DONT_VALIDATE_SIGNATURE
+            | if isolate {
+                ConsensusFlags::ISOLATE_PUZZLES
+            } else {
+                ConsensusFlags::empty()
+            };
+        let mut a = make_allocator(flags);
+        let (conditions, _) =
+            run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, None).unwrap();
+        drop(a);
+        assert_eq!(conditions.spends[0].parent_id.as_slice(), &[1; 32]);
+        assert_eq!(conditions.spends[1].parent_id, first_id);
+
+        let generator = solution_generator(
+            bundle
+                .coin_spends
+                .iter()
+                .map(|cs| (cs.coin, &cs.puzzle_reveal, &cs.solution)),
+        )
+        .unwrap();
+        let conditions = run_block_generator2::<&[u8], _>(
+            &generator,
+            [],
+            u64::MAX,
+            flags,
+            &Signature::default(),
+            None,
+            &TEST_CONSTANTS,
+        )
+        .unwrap();
+        let second = conditions
+            .spends
+            .iter()
+            .find(|s| *s.coin_id == second_id)
+            .unwrap();
+        assert_eq!(second.parent_id, first_id);
     }
 
     #[test]
@@ -853,10 +954,10 @@ mod tests {
                 &TEST_CONSTANTS,
             );
             match &block_conds {
-                Ok((a2, conditions)) => (
+                Ok(conditions) => (
                     conditions.execution_cost,
                     conditions.cost,
-                    print_conditions(a2, conditions, a2),
+                    print_conditions(conditions),
                     block_conds,
                 ),
                 Err(code) => {
@@ -919,10 +1020,13 @@ mod tests {
                 // lower
                 conditions.cost = block_cost;
                 conditions.execution_cost = execution_cost;
-                let (a2, block_conditions) = block_conds.as_ref().unwrap();
-                conditions.peak_atoms = block_conditions.peak_atoms;
-                conditions.peak_pairs = block_conditions.peak_pairs;
-                print_conditions(&a1, &conditions, a2)
+                let block = block_conds.as_ref().unwrap();
+                conditions.num_atoms = block.num_atoms;
+                conditions.num_pairs = block.num_pairs;
+                conditions.heap_size = block.heap_size;
+                conditions.peak_atoms = block.peak_atoms;
+                conditions.peak_pairs = block.peak_pairs;
+                print_conditions(&conditions)
             }
             Err(code) => {
                 println!("error: {code:?}");
@@ -956,6 +1060,85 @@ mod tests {
             Program::from(IDENTITY_PUZZLE.to_vec()),
             Program::from(solution),
         )
+    }
+
+    #[rstest]
+    #[case(None)]
+    #[case(Some(Duration::from_secs(60)))]
+    fn test_isolate_spendbundle(#[case] timeout: Option<Duration>) {
+        let flags = MEMPOOL_MODE
+            | ConsensusFlags::DONT_VALIDATE_SIGNATURE
+            | ConsensusFlags::COMPUTE_FINGERPRINT;
+        let bundle = SpendBundle::new(
+            (1..=3).map(|i| make_bare_coin_spend([i; 32], 0)).collect(),
+            Signature::default(),
+        );
+        let (expected, expected_pairs) = run_spendbundle(
+            &mut Allocator::new(),
+            &bundle,
+            u64::MAX,
+            flags,
+            &TEST_CONSTANTS,
+            timeout,
+        )
+        .unwrap();
+        let mut a = Allocator::new_limited(160);
+        a.new_atom(&[0xff; 32]).unwrap();
+        assert!(matches!(
+            run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, timeout),
+            Err(ValidationErr::Eval(clvmr::error::EvalErr::OutOfMemory))
+        ));
+
+        let mut a = Allocator::new_limited(160);
+        let caller_atom = a.new_atom(&[0xff; 32]).unwrap();
+        let (conditions, pairs) = run_spendbundle(
+            &mut a,
+            &bundle,
+            u64::MAX,
+            flags | ConsensusFlags::ISOLATE_PUZZLES,
+            &TEST_CONSTANTS,
+            timeout,
+        )
+        .unwrap();
+        assert_eq!(a.atom(caller_atom).as_ref(), &[0xff; 32]);
+        assert_eq!(conditions.cost, expected.cost);
+        assert_eq!(pairs, expected_pairs);
+        assert_eq!(
+            crate::owned_conditions::OwnedSpendBundleConditions::from(conditions).spends,
+            crate::owned_conditions::OwnedSpendBundleConditions::from(expected).spends,
+        );
+    }
+
+    #[test]
+    fn test_isolate_spendbundle_preserves_peaks() {
+        let flags = MEMPOOL_MODE
+            | ConsensusFlags::DONT_VALIDATE_SIGNATURE
+            | ConsensusFlags::ISOLATE_PUZZLES;
+        // The first spend allocates more atoms and pairs than the final spend.
+        let first = make_coin_spend([1; 32], 0, &[]);
+        let first_bundle = SpendBundle::new(vec![first.clone()], Signature::default());
+        let (first_conditions, _) = run_spendbundle(
+            &mut Allocator::new(),
+            &first_bundle,
+            u64::MAX,
+            flags,
+            &TEST_CONSTANTS,
+            None,
+        )
+        .unwrap();
+        let bundle = SpendBundle::new(
+            vec![first, make_bare_coin_spend([2; 32], 0)],
+            Signature::default(),
+        );
+        let mut a = Allocator::new();
+        let (conditions, _) =
+            run_spendbundle(&mut a, &bundle, u64::MAX, flags, &TEST_CONSTANTS, None).unwrap();
+        assert_eq!(conditions.peak_atoms, first_conditions.peak_atoms);
+        assert_eq!(conditions.peak_pairs, first_conditions.peak_pairs);
+        assert_eq!(conditions.peak_atoms, a.peak_atom_count() as u32);
+        assert_eq!(conditions.peak_pairs, a.peak_pair_count() as u32);
+        assert!(conditions.peak_atoms > conditions.num_atoms);
+        assert!(conditions.peak_pairs > conditions.num_pairs);
     }
 
     #[rstest]
@@ -1025,7 +1208,7 @@ mod tests {
                 .map(|cs| (cs.coin, &cs.puzzle_reveal, &cs.solution)),
         )
         .expect("solution_generator_2026");
-        let (_, block_conds) = run_block_generator2::<&[u8], _>(
+        let block_conds = run_block_generator2::<&[u8], _>(
             &generator,
             [],
             u64::MAX,

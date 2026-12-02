@@ -104,9 +104,9 @@ fn run_puzzle(
     );
 
     let mut spend = SpendConditions::new(
-        a.new_atom(parent_id)?,
+        parent_id.try_into().unwrap(),
         amount,
-        a.new_atom(&puzzle_hash)?,
+        puzzle_hash.into(),
         coin_id,
         clvm_cost,
         atom_count,
@@ -202,7 +202,7 @@ fn test_ff(
             assert_eq!(spend1.create_coin, spend2.create_coin);
             assert_eq!(spend1.coin_amount, spend.coin.amount);
             assert_eq!(spend2.coin_amount, new_coin.amount);
-            assert!(a.atom_eq(spend1.puzzle_hash, spend2.puzzle_hash));
+            assert_eq!(spend1.puzzle_hash, spend2.puzzle_hash);
 
             assert_eq!(spend1.height_relative, spend2.height_relative);
             assert_eq!(spend1.seconds_relative, spend2.seconds_relative);

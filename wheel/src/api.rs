@@ -608,7 +608,7 @@ pub fn py_get_conditions_from_spendbundle(
     let mut a = make_allocator(ConsensusFlags::LIMIT_HEAP);
     let conditions =
         get_conditions_from_spendbundle(&mut a, spend_bundle, max_cost, prev_tx_height, constants)?;
-    Ok(OwnedSpendBundleConditions::from(&a, conditions))
+    Ok(OwnedSpendBundleConditions::from(conditions))
 }
 
 #[pyfunction]
@@ -1001,6 +1001,7 @@ pub fn chia_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("COST_CONDITIONS", ConsensusFlags::COST_CONDITIONS.bits())?;
     m.add("SIMPLE_GENERATOR", ConsensusFlags::SIMPLE_GENERATOR.bits())?;
     m.add("LIMIT_SPENDS", ConsensusFlags::LIMIT_SPENDS.bits())?;
+    m.add("ISOLATE_PUZZLES", ConsensusFlags::ISOLATE_PUZZLES.bits())?;
     m.add(
         "INTERNED_SPEND_LIST",
         ConsensusFlags::INTERNED_SPEND_LIST.bits(),

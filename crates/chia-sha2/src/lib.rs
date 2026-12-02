@@ -17,6 +17,17 @@ impl Sha256 {
     pub fn update(&mut self, buf: impl AsRef<[u8]>) {
         self.ctx.update(buf.as_ref());
     }
+    /// Return the digest and reset the hasher for a new message.
+    pub fn finalize_reset(&mut self) -> [u8; 32] {
+        #[cfg(feature = "openssl")]
+        {
+            std::mem::take(&mut self.ctx).finish()
+        }
+        #[cfg(not(feature = "openssl"))]
+        {
+            self.ctx.finalize_reset().into()
+        }
+    }
     pub fn finalize(self) -> [u8; 32] {
         #[cfg(feature = "openssl")]
         {
@@ -58,4 +69,30 @@ fn test_sha256() {
     ctx.update([0x61]);
     ctx.update([0x62, 0x63]);
     assert_eq!(&ctx.finalize().as_slice(), output);
+}
+
+#[test]
+fn test_finalize_reset() {
+    let data = [0x42; 1024];
+    let mut hasher = Sha256::new();
+    for message in [
+        &b"abc"[..],
+        &[],
+        &data[..55],
+        &data[..56],
+        &data[..63],
+        &data[..64],
+        &data[..65],
+        &data[..],
+        &[],
+        &b"abc"[..],
+    ] {
+        let mut expected = Sha256::new();
+        expected.update(message);
+        let (first, second) = message.split_at(message.len() / 2);
+        hasher.update(first);
+        hasher.update(second);
+        assert_eq!(hasher.finalize_reset(), expected.finalize());
+    }
+    assert_eq!(hasher.finalize(), Sha256::new().finalize());
 }

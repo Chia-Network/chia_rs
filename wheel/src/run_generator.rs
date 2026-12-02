@@ -61,13 +61,10 @@ pub fn run_block_generator(
         match native_run_block_generator(
             program, refs, max_cost, flags, signature, bls_cache, constants,
         ) {
-            Ok((allocator, spend_bundle_conds)) => (
+            Ok(spend_bundle_conds) => (
                 None,
                 None,
-                Some(OwnedSpendBundleConditions::from(
-                    &allocator,
-                    spend_bundle_conds,
-                )),
+                Some(OwnedSpendBundleConditions::from(spend_bundle_conds)),
             ),
             Err(e) => {
                 let code = e.error_code();
@@ -102,13 +99,10 @@ pub fn run_block_generator2(
         match native_run_block_generator2(
             program, refs, max_cost, flags, signature, bls_cache, constants,
         ) {
-            Ok((allocator, spend_bundle_conds)) => (
+            Ok(spend_bundle_conds) => (
                 None,
                 None,
-                Some(OwnedSpendBundleConditions::from(
-                    &allocator,
-                    spend_bundle_conds,
-                )),
+                Some(OwnedSpendBundleConditions::from(spend_bundle_conds)),
             ),
             Err(e) => {
                 let code = e.error_code();
