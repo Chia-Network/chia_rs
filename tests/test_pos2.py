@@ -201,22 +201,18 @@ def test_validate_proof_v2_wrong_plot_index(name: str) -> None:
 # A small plot for the GIL tests. Each test runs enough native work that a
 # call which releases the GIL lets another thread run many times.
 K20_STRENGTH = 2
-K20_PLOT_GROUP_ID = compute_plot_group_id_v2(
-    uint8(K20_STRENGTH), PLOT_PK, POOL_PK, None
-)
-K20_MEMO = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
-
-
-def create_k20_plot(plot_path: str) -> None:
-    create_v2_single_plot_group(
-        plot_path, 20, K20_STRENGTH, K20_PLOT_GROUP_ID, uint16(0), uint8(0), K20_MEMO
-    )
 
 
 @pytest.fixture(scope="module")
 def k20_plot(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Prover]:
     plot_path = str(tmp_path_factory.mktemp("pos2") / "k20.gplot")
-    create_k20_plot(plot_path)
+    plot_group_id = compute_plot_group_id_v2(
+        uint8(K20_STRENGTH), PLOT_PK, POOL_PK, None
+    )
+    memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
+    create_v2_single_plot_group(
+        plot_path, 20, K20_STRENGTH, plot_group_id, uint16(0), uint8(0), memo
+    )
     return plot_path, Prover(plot_path)
 
 
@@ -291,8 +287,3 @@ def test_solve_proof_releases_gil(k20_plot: tuple[str, Prover]) -> None:
 def test_prover_new_releases_gil(k20_plot: tuple[str, Prover]) -> None:
     plot_path, _ = k20_plot
     assert_releases_gil(lambda: [Prover(plot_path) for _ in range(5000)])
-
-
-def test_create_v2_single_plot_group_releases_gil(tmp_path: Path) -> None:
-    plot_path = str(tmp_path / "created.gplot")
-    assert_releases_gil(lambda: create_k20_plot(plot_path))

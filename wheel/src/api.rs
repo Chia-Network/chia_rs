@@ -66,7 +66,7 @@ use pyo3::types::PyTuple;
 use pyo3::types::{PyBytes, PyDict};
 use pyo3::types::{PyList, PySequence};
 use pyo3::wrap_pyfunction;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use std::iter::zip;
 use std::time::{Duration, Instant};
@@ -745,7 +745,6 @@ pub fn py_is_canonical_serialization(buf: &[u8]) -> bool {
 #[allow(clippy::too_many_arguments)]
 #[pyo3::pyfunction]
 pub fn create_v2_single_plot_group(
-    py: Python<'_>,
     filename: &str,
     k: u8,
     strength: u8,
@@ -754,22 +753,15 @@ pub fn create_v2_single_plot_group(
     meta_group: u8,
     memo: &[u8],
 ) -> PyResult<()> {
-    // Plotting takes seconds to minutes. Copy the arguments out of Python
-    // memory and release the GIL while it runs.
-    let filename = PathBuf::from(filename);
-    let plot_group_id = plot_group_id.to_bytes();
-    let memo = memo.to_vec();
-    Ok(py.detach(|| {
-        chia_pos2::create_v2_single_plot_group(
-            &filename,
-            k,
-            strength,
-            &plot_group_id,
-            plot_index,
-            meta_group,
-            &memo,
-        )
-    })?)
+    Ok(chia_pos2::create_v2_single_plot_group(
+        Path::new(filename),
+        k,
+        strength,
+        &plot_group_id.to_bytes(),
+        plot_index,
+        meta_group,
+        memo,
+    )?)
 }
 
 #[pyclass(get_all)]
