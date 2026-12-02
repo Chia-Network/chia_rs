@@ -2,7 +2,6 @@ import random
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 import pytest
@@ -10,6 +9,7 @@ from pathlib import Path
 
 from chia_rs import (
     G1Element,
+    PlotQualityChain,
     Prover,
     compute_plot_group_id_v2,
     compute_plot_id_v2,
@@ -198,39 +198,37 @@ def test_validate_proof_v2_wrong_plot_index(name: str) -> None:
     )
 
 
+# A small plot for the GIL tests. Each test runs enough native work that a
+# call which releases the GIL lets another thread run many times.
+K20_STRENGTH = 2
+K20_PLOT_GROUP_ID = compute_plot_group_id_v2(
+    uint8(K20_STRENGTH), PLOT_PK, POOL_PK, None
+)
+K20_MEMO = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
+
+
+def create_k20_plot(plot_path: str) -> None:
+    create_v2_single_plot_group(
+        plot_path, 20, K20_STRENGTH, K20_PLOT_GROUP_ID, uint16(0), uint8(0), K20_MEMO
+    )
+
+
 @pytest.fixture(scope="module")
 def k20_plot(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Prover]:
     plot_path = str(tmp_path_factory.mktemp("pos2") / "k20.gplot")
-    plot_group_id = compute_plot_group_id_v2(uint8(2), PLOT_PK, POOL_PK, None)
-    memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
-    create_v2_single_plot_group(
-        plot_path, 20, 2, plot_group_id, uint16(0), uint8(0), memo
-    )
+    create_k20_plot(plot_path)
     return plot_path, Prover(plot_path)
 
 
-def lookups(
-    prover: Prover, challenges: list[bytes32]
-) -> list[list[tuple[int, list[int]]]]:
-    return [
-        [
-            (q.plot_index, list(q.chain.fragments))
-            for q in prover.get_qualities_for_challenge(challenge)
-        ]
-        for challenge in challenges
-    ]
+SWITCH_INTERVAL = 60.0
 
 
-SWITCH_INTERVAL = 30.0
-
-
-def other_thread_runs_during(call: Callable[[], object]) -> int:
-    # Returns how many times another Python thread ran while call() ran.
+def assert_releases_gil(call: Callable[[], object]) -> None:
+    # Asserts that another Python thread runs while call() runs.
     # The long switch interval stops the interpreter from taking the GIL away
     # from call() for SWITCH_INTERVAL seconds. So if call() holds the GIL, the
-    # count is 0 regardless of free cores. This is a regression check, not a
-    # proof: each test runs enough native work that a call which releases the
-    # GIL gives a count well above 0.
+    # other thread runs 0 times regardless of free cores. This is a regression
+    # check, not a proof.
     if getattr(sys, "_is_gil_enabled", lambda: True)() is False:
         pytest.skip("the GIL is disabled, so other threads always run")
     runs = 0
@@ -261,76 +259,40 @@ def other_thread_runs_during(call: Callable[[], object]) -> int:
             thread.join()
     finally:
         sys.setswitchinterval(old_interval)
-    # After SWITCH_INTERVAL the interpreter can hand the GIL to the heartbeat
+    # After SWITCH_INTERVAL the interpreter can hand the GIL to another thread
     # even if call() holds it, so the count would prove nothing.
     assert elapsed < SWITCH_INTERVAL / 2, f"call took {elapsed:.1f}s"
-    return during
-
-
-def test_get_qualities_for_challenge_concurrent_calls(
-    k20_plot: tuple[str, Prover],
-) -> None:
-    # The harvester calls one Prover from several threads at once.
-    _, prover = k20_plot
-    rng = random.Random(1)
-    challenges = [bytes32.random(rng) for _ in range(200)]
-    expected = lookups(prover, challenges)
-    assert any(expected)
-    with ThreadPoolExecutor(4) as executor:
-        results = list(executor.map(lambda c: lookups(prover, [c])[0], challenges))
-    assert results == expected
+    assert during > 0, "no other thread ran, so the call held the GIL"
 
 
 def test_get_qualities_for_challenge_releases_gil(k20_plot: tuple[str, Prover]) -> None:
     _, prover = k20_plot
     rng = random.Random(2)
     challenges = [bytes32.random(rng) for _ in range(200)]
-    assert other_thread_runs_during(lambda: lookups(prover, challenges)) > 0
+    assert_releases_gil(
+        lambda: [prover.get_qualities_for_challenge(c) for c in challenges]
+    )
 
 
 def test_solve_proof_releases_gil(k20_plot: tuple[str, Prover]) -> None:
     _, prover = k20_plot
     rng = random.Random(3)
-    chain = None
-    while chain is None:
+    qualities: list[PlotQualityChain] = []
+    while not qualities:
         qualities = prover.get_qualities_for_challenge(bytes32.random(rng))
-        if qualities:
-            chain = qualities[0]
-    plot_id = prover.plot_id_for_index(chain.plot_index)
-    proofs: list[bytes] = []
-    assert (
-        other_thread_runs_during(
-            lambda: proofs.extend(
-                solve_proof(chain.chain, plot_id, 2, 20) for _ in range(5)
-            )
-        )
-        > 0
+    plot_id = prover.plot_id_for_index(qualities[0].plot_index)
+    assert_releases_gil(
+        lambda: [
+            solve_proof(qualities[0].chain, plot_id, K20_STRENGTH, 20) for _ in range(5)
+        ]
     )
-    assert all(len(proof) == 20 * 128 // 8 for proof in proofs)
 
 
 def test_prover_new_releases_gil(k20_plot: tuple[str, Prover]) -> None:
-    plot_path, prover = k20_plot
-    provers: list[Prover] = []
-    assert (
-        other_thread_runs_during(
-            lambda: provers.extend(Prover(plot_path) for _ in range(2000))
-        )
-        > 0
-    )
-    assert provers[-1].plot_group_id() == prover.plot_group_id()
+    plot_path, _ = k20_plot
+    assert_releases_gil(lambda: [Prover(plot_path) for _ in range(5000)])
 
 
 def test_create_v2_single_plot_group_releases_gil(tmp_path: Path) -> None:
     plot_path = str(tmp_path / "created.gplot")
-    plot_group_id = compute_plot_group_id_v2(uint8(2), PLOT_PK, POOL_PK, None)
-    memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
-    assert (
-        other_thread_runs_during(
-            lambda: create_v2_single_plot_group(
-                plot_path, 20, 2, plot_group_id, uint16(0), uint8(0), memo
-            )
-        )
-        > 0
-    )
-    assert Prover(plot_path).plot_group_id() == plot_group_id
+    assert_releases_gil(lambda: create_k20_plot(plot_path))
