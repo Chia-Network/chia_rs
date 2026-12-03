@@ -175,6 +175,6 @@ jobs:
       - name: Set up rust
         uses: dtolnay/rust-toolchain@1.92.0
 
-      - name: cargo bench
+      - name: Smoke-test Criterion benchmarks
         run: |
-          cargo bench --workspace
+          cargo bench --workspace --bench '*' -- --test
