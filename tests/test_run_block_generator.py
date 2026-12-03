@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from chia_rs import (
@@ -7,8 +9,44 @@ from chia_rs import (
     run_block_generator2,
     G2Element,
     DONT_VALIDATE_SIGNATURE,
+    SOFTFORK_ACCOUNTING,
+    SpendBundle,
+    get_conditions_from_spendbundle,
+    get_flags_for_height_and_constants,
+    get_spends_for_trusted_block,
 )
 from run_gen import print_spend_bundle_conditions, DEFAULT_CONSTANTS
+
+
+def test_softfork_accounting_flag_at_hard_fork_2() -> None:
+    height = DEFAULT_CONSTANTS.HARD_FORK2_HEIGHT
+    assert SOFTFORK_ACCOUNTING == 0x4000
+    before_fork = get_flags_for_height_and_constants(height - 1, DEFAULT_CONSTANTS)
+    at_fork = get_flags_for_height_and_constants(height, DEFAULT_CONSTANTS)
+    assert before_fork & SOFTFORK_ACCOUNTING == 0
+    assert at_fork & SOFTFORK_ACCOUNTING
+
+
+@pytest.mark.parametrize(
+    "height, expected_atoms, expected_pairs",
+    [
+        (DEFAULT_CONSTANTS.HARD_FORK2_HEIGHT - 1, 1, 4),
+        (DEFAULT_CONSTANTS.HARD_FORK2_HEIGHT, 33, 132),
+    ],
+)
+def test_softfork_guard_allocations(
+    height: int, expected_atoms: int, expected_pairs: int
+) -> None:
+    with Path("generator-tests/softfork-allocations.txt").open() as fixture:
+        generator = bytes.fromhex(fixture.readline())
+    spends = get_spends_for_trusted_block(DEFAULT_CONSTANTS, generator, [], 0)
+    bundle = SpendBundle(spends["block_spends"], G2Element())
+    conditions = get_conditions_from_spendbundle(
+        bundle, DEFAULT_CONSTANTS.MAX_BLOCK_COST_CLVM, DEFAULT_CONSTANTS, height
+    )
+    (spend,) = conditions.spends
+    assert spend.atom_count == expected_atoms
+    assert spend.pair_count == expected_pairs
 
 
 def test_run_block_generator_cost() -> None:
