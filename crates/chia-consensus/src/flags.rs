@@ -30,6 +30,7 @@ bitflags! {
         const ENABLE_SECP_OPS = 0x0800;
         const MALACHITE = 0x1000;
         const NEW_COST_MODEL = 0x2000;
+        const SOFTFORK_ACCOUNTING = 0x4000;
 
         // Consensus flags
         /// Skip validating AGG_SIG / condition signatures.
@@ -104,6 +105,9 @@ impl ConsensusFlags {
         if clvm.contains(ClvmFlags::NEW_COST_MODEL) {
             out = out.union(ConsensusFlags::NEW_COST_MODEL);
         }
+        if clvm.contains(ClvmFlags::SOFTFORK_ACCOUNTING) {
+            out = out.union(ConsensusFlags::SOFTFORK_ACCOUNTING);
+        }
         if clvm.contains(ClvmFlags::LIMITS) {
             out = out.union(ConsensusFlags::LIMITS);
         }
@@ -150,6 +154,9 @@ impl ConsensusFlags {
         }
         if self.contains(ConsensusFlags::NEW_COST_MODEL) {
             out.insert(ClvmFlags::NEW_COST_MODEL);
+        }
+        if self.contains(ConsensusFlags::SOFTFORK_ACCOUNTING) {
+            out.insert(ClvmFlags::SOFTFORK_ACCOUNTING);
         }
         if self.contains(ConsensusFlags::LIMITS) {
             out.insert(ClvmFlags::LIMITS);

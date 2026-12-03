@@ -1028,6 +1028,10 @@ pub fn chia_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("ENABLE_SECP_OPS", ConsensusFlags::ENABLE_SECP_OPS.bits())?;
     m.add("MALACHITE", ConsensusFlags::MALACHITE.bits())?;
+    m.add(
+        "SOFTFORK_ACCOUNTING",
+        ConsensusFlags::SOFTFORK_ACCOUNTING.bits(),
+    )?;
 
     m.add_class::<PyPlotParam>()?;
 
