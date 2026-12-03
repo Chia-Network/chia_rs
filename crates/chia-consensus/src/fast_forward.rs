@@ -123,6 +123,11 @@ pub fn fast_forward_singleton(
         return Err(Error::ExpectedLineageProof);
     };
 
+    // Check that the solution and lineage proof each have exactly three fields
+    // followed by nil. Propagate decoding errors before re-encoding drops the tail.
+    let [proof, ..] = <[NodePtr; 3]>::from_clvm(a, solution)?;
+    <[NodePtr; 3]>::from_clvm(a, proof)?;
+
     // this is the tree hash of the singleton top layer puzzle
     // the tree hash of singleton_top_layer_v1_1.clsp
     if singleton.args.singleton_struct.mod_hash.as_ref() != SINGLETON_TOP_LAYER_V1_1_HASH {

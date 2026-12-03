@@ -187,7 +187,7 @@ mod tests {
     use crate::run_block_generator::run_block_generator2;
     use crate::solution_generator::solution_generator;
     use chia_bls::Signature;
-    use chia_protocol::CoinSpend;
+    use chia_protocol::{Coin, CoinSpend};
     use chia_traits::Streamable;
     use rstest::rstest;
     use std::fs::read;
@@ -380,7 +380,7 @@ mod tests {
     #[case("extra_lineage_field")]
     #[case("solution_tail")]
     #[case("lineage_tail")]
-    fn test_noncanonical_singleton_clears_ff(#[case] mutation: &str) {
+    fn test_noncanonical_singleton_disallows_fast_forward(#[case] mutation: &str) {
         use clvm_traits::FromClvm;
         use clvmr::allocator::NodePtr;
         use clvmr::serde::node_to_bytes;
@@ -424,8 +424,8 @@ mod tests {
             sol = a.new_pair(field, sol).unwrap();
         }
         spend.solution = node_to_bytes(&a, sol).unwrap().into();
+        let puzzle = node_from_bytes(&mut a, spend.puzzle_reveal.as_slice()).unwrap();
         if mutation == "amount" || mutation == "parent_amount" {
-            let puzzle = node_from_bytes(&mut a, spend.puzzle_reveal.as_slice()).unwrap();
             assert!(!crate::fast_forward::supports_fast_forward(&a, puzzle, sol));
             if mutation == "parent_amount" {
                 // Keep the fixture's parent ID consistent with its solution.
@@ -442,7 +442,25 @@ mod tests {
                     <[NodePtr; 2]>::from_clvm(&a, conditions[1]).unwrap();
                 spend.coin.parent_coin_info = a.atom(parent_coin_info).as_ref().try_into().unwrap();
             }
+        } else {
+            let new_coin = Coin {
+                parent_coin_info: spend.coin.coin_id(),
+                ..spend.coin
+            };
+            let result = crate::fast_forward::fast_forward_singleton(
+                &mut a,
+                puzzle,
+                sol,
+                &spend.coin,
+                &new_coin,
+                &spend.coin,
+            );
+            assert!(
+                matches!(result, Err(crate::error::Error::FromClvm(_))),
+                "{result:?}"
+            );
         }
+
         let bundle = SpendBundle::new(vec![spend], Signature::default());
         let result = run_spendbundle(
             &mut a,
