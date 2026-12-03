@@ -104,6 +104,7 @@ pub fn get_flags_for_height_and_constants(
             | ConsensusFlags::ENABLE_SECP_OPS
             | ConsensusFlags::NEW_COST_MODEL
             | ConsensusFlags::RELAXED_BLS
+            | ConsensusFlags::ENABLE_SHA256_TREE
             | ConsensusFlags::INTERNED_SPEND_LIST;
     } else if prev_tx_height >= constants.soft_fork8_height {
         // once the hard fork activates, we no longer disable the operators
@@ -281,12 +282,13 @@ mod tests {
             .union(ConsensusFlags::LIMIT_SPENDS)
             .union(ConsensusFlags::LIMITS)
     )]
-    // hard fork 2 window: keccak/secp/cost flags + generator flags +
+    // hard fork 2 window: keccak/sha256tree/secp/cost flags + generator flags +
     // INTERNED_SPEND_LIST, but NOT DISABLE_OP and NOT LIMITS (mutually
     // exclusive with hard fork 2)
     #[case(
         300,
         ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD
+            .union(ConsensusFlags::ENABLE_SHA256_TREE)
             .union(ConsensusFlags::COST_CONDITIONS)
             .union(ConsensusFlags::ENABLE_SECP_OPS)
             .union(ConsensusFlags::NEW_COST_MODEL)
@@ -299,6 +301,7 @@ mod tests {
     #[case(
         u32::MAX,
         ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD
+            .union(ConsensusFlags::ENABLE_SHA256_TREE)
             .union(ConsensusFlags::COST_CONDITIONS)
             .union(ConsensusFlags::ENABLE_SECP_OPS)
             .union(ConsensusFlags::NEW_COST_MODEL)
