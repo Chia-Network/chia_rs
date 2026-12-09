@@ -1,12 +1,15 @@
-import os
 import random
-from typing import Optional
+import sys
+import threading
+import time
+from typing import Callable, Optional
 
 import pytest
 from pathlib import Path
 
 from chia_rs import (
     G1Element,
+    PlotQualityChain,
     Prover,
     compute_plot_group_id_v2,
     compute_plot_id_v2,
@@ -193,3 +196,94 @@ def test_validate_proof_v2_wrong_plot_index(name: str) -> None:
         )
         is None
     )
+
+
+# A small plot for the GIL tests. Each test runs enough native work that a
+# call which releases the GIL lets another thread run many times.
+K20_STRENGTH = 2
+
+
+@pytest.fixture(scope="module")
+def k20_plot(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Prover]:
+    plot_path = str(tmp_path_factory.mktemp("pos2") / "k20.gplot")
+    plot_group_id = compute_plot_group_id_v2(
+        uint8(K20_STRENGTH), PLOT_PK, POOL_PK, None
+    )
+    memo = bytes(POOL_PK) + bytes(PLOT_PK) + bytes(b"5" * 32)
+    create_v2_single_plot_group(
+        plot_path, 20, K20_STRENGTH, plot_group_id, uint16(0), uint8(0), memo
+    )
+    return plot_path, Prover(plot_path)
+
+
+SWITCH_INTERVAL = 60.0
+
+
+def assert_releases_gil(call: Callable[[], object]) -> None:
+    # Asserts that another Python thread runs while call() runs.
+    # The long switch interval stops the interpreter from taking the GIL away
+    # from call() for SWITCH_INTERVAL seconds. So if call() holds the GIL, the
+    # other thread runs 0 times regardless of free cores. This is a regression
+    # check, not a proof.
+    if getattr(sys, "_is_gil_enabled", lambda: True)() is False:
+        pytest.skip("the GIL is disabled, so other threads always run")
+    runs = 0
+    stop = threading.Event()
+    started = threading.Event()
+
+    def heartbeat() -> None:
+        nonlocal runs
+        started.set()
+        while not stop.is_set():
+            runs += 1
+            time.sleep(0.0005)
+
+    old_interval = sys.getswitchinterval()
+    sys.setswitchinterval(SWITCH_INTERVAL)
+    try:
+        thread = threading.Thread(target=heartbeat)
+        thread.start()
+        try:
+            started.wait()
+            before = runs
+            start = time.monotonic()
+            call()
+            elapsed = time.monotonic() - start
+            during = runs - before
+        finally:
+            stop.set()
+            thread.join()
+    finally:
+        sys.setswitchinterval(old_interval)
+    # After SWITCH_INTERVAL the interpreter can hand the GIL to another thread
+    # even if call() holds it, so the count would prove nothing.
+    assert elapsed < SWITCH_INTERVAL / 2, f"call took {elapsed:.1f}s"
+    assert during > 0, "no other thread ran, so the call held the GIL"
+
+
+def test_get_qualities_for_challenge_releases_gil(k20_plot: tuple[str, Prover]) -> None:
+    _, prover = k20_plot
+    rng = random.Random(2)
+    challenges = [bytes32.random(rng) for _ in range(200)]
+    assert_releases_gil(
+        lambda: [prover.get_qualities_for_challenge(c) for c in challenges]
+    )
+
+
+def test_solve_proof_releases_gil(k20_plot: tuple[str, Prover]) -> None:
+    _, prover = k20_plot
+    rng = random.Random(3)
+    qualities: list[PlotQualityChain] = []
+    while not qualities:
+        qualities = prover.get_qualities_for_challenge(bytes32.random(rng))
+    plot_id = prover.plot_id_for_index(qualities[0].plot_index)
+    assert_releases_gil(
+        lambda: [
+            solve_proof(qualities[0].chain, plot_id, K20_STRENGTH, 20) for _ in range(5)
+        ]
+    )
+
+
+def test_prover_new_releases_gil(k20_plot: tuple[str, Prover]) -> None:
+    plot_path, _ = k20_plot
+    assert_releases_gil(lambda: [Prover(plot_path) for _ in range(5000)])
