@@ -75,3 +75,24 @@ pub fn parse<const TRUSTED: bool, T: Streamable, U: Streamable>(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_optionals_reject_reserved_bits() {
+        for prefix in 0..=u8::MAX {
+            let bytes = [prefix, 10, 20];
+            let expected = match prefix {
+                0 => Ok((None, None)),
+                1 => Ok((Some(10), None)),
+                2 => Ok((None, Some(10))),
+                3 => Ok((Some(10), Some(20))),
+                _ => Err(Error::InvalidOptional),
+            };
+            assert_eq!(parse::<false, u8, u8>(&mut Cursor::new(&bytes)), expected);
+            assert_eq!(parse::<true, u8, u8>(&mut Cursor::new(&bytes)), expected);
+        }
+    }
+}

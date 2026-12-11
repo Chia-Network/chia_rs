@@ -102,6 +102,7 @@ primitives = {
     "Bytes32": "bytes32",
     "Bytes100": "bytes100",
     "Bytes": "bytes",
+    "ShrincsSignature": "bytes",
     "String": "str",
     "u8": "uint8",
     "u16": "uint16",
@@ -300,7 +301,7 @@ extra_members = {
 
 classes = []
 for filepath in sorted(glob(str(input_dir / "*.rs"))):
-    if filepath.endswith("bytes.rs") or filepath.endswith("lazy_node.rs"):
+    if filepath.endswith(("bytes.rs", "lazy_node.rs", "shrincs_signature.rs")):
         continue
     classes.extend(parse_rust_source(filepath, upper_case=False))
 

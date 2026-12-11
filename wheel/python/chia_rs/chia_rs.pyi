@@ -1148,13 +1148,17 @@ class FoliageBlockData:
     pool_signature: Optional[G2Element]
     farmer_reward_puzzle_hash: bytes32
     extension_data: bytes32
+    version: uint8
+    end_of_slot_hash: Optional[bytes32]
     def __new__(
         cls,
         unfinished_reward_block_hash: bytes,
         pool_target: PoolTarget,
         pool_signature: Optional[G2Element],
         farmer_reward_puzzle_hash: bytes,
-        extension_data: bytes
+        extension_data: bytes,
+        version: uint8,
+        end_of_slot_hash: Optional[bytes32]
     ) -> Self: ...
     def __hash__(self) -> int: ...
     def __repr__(self) -> str: ...
@@ -1177,7 +1181,9 @@ class FoliageBlockData:
         pool_target: Union[ PoolTarget, _Unspec] = _Unspec(),
         pool_signature: Union[ Optional[G2Element], _Unspec] = _Unspec(),
         farmer_reward_puzzle_hash: Union[ bytes32, _Unspec] = _Unspec(),
-        extension_data: Union[ bytes32, _Unspec] = _Unspec()) -> FoliageBlockData: ...
+        extension_data: Union[ bytes32, _Unspec] = _Unspec(),
+        version: Union[ uint8, _Unspec] = _Unspec(),
+        end_of_slot_hash: Union[ Optional[bytes32], _Unspec] = _Unspec()) -> FoliageBlockData: ...
     def truncate(self, field: str, length: int) -> None: ...
 
 @final
@@ -1185,17 +1191,21 @@ class Foliage:
     prev_block_hash: bytes32
     reward_block_hash: bytes32
     foliage_block_data: FoliageBlockData
-    foliage_block_data_signature: G2Element
+    foliage_block_data_signature: Optional[G2Element]
     foliage_transaction_block_hash: Optional[bytes32]
     foliage_transaction_block_signature: Optional[G2Element]
+    foliage_block_data_signature2: Optional[bytes]
+    foliage_transaction_block_signature2: Optional[bytes]
     def __new__(
         cls,
         prev_block_hash: bytes,
         reward_block_hash: bytes,
         foliage_block_data: FoliageBlockData,
-        foliage_block_data_signature: G2Element,
+        foliage_block_data_signature: Optional[G2Element],
         foliage_transaction_block_hash: Optional[bytes32],
-        foliage_transaction_block_signature: Optional[G2Element]
+        foliage_transaction_block_signature: Optional[G2Element],
+        foliage_block_data_signature2: Optional[bytes],
+        foliage_transaction_block_signature2: Optional[bytes]
     ) -> Self: ...
     def __hash__(self) -> int: ...
     def __repr__(self) -> str: ...
@@ -1217,9 +1227,11 @@ class Foliage:
     def replace(self, *, prev_block_hash: Union[ bytes32, _Unspec] = _Unspec(),
         reward_block_hash: Union[ bytes32, _Unspec] = _Unspec(),
         foliage_block_data: Union[ FoliageBlockData, _Unspec] = _Unspec(),
-        foliage_block_data_signature: Union[ G2Element, _Unspec] = _Unspec(),
+        foliage_block_data_signature: Union[ Optional[G2Element], _Unspec] = _Unspec(),
         foliage_transaction_block_hash: Union[ Optional[bytes32], _Unspec] = _Unspec(),
-        foliage_transaction_block_signature: Union[ Optional[G2Element], _Unspec] = _Unspec()) -> Foliage: ...
+        foliage_transaction_block_signature: Union[ Optional[G2Element], _Unspec] = _Unspec(),
+        foliage_block_data_signature2: Union[ Optional[bytes], _Unspec] = _Unspec(),
+        foliage_transaction_block_signature2: Union[ Optional[bytes], _Unspec] = _Unspec()) -> Foliage: ...
     def truncate(self, field: str, length: int) -> None: ...
 
 @final
