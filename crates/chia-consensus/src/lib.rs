@@ -30,6 +30,7 @@ pub mod spend_visitor;
 pub mod spendbundle_conditions;
 pub mod spendbundle_validation;
 pub mod validation_error;
+pub mod vdf;
 
 #[cfg(test)]
 pub(crate) mod test_generators;
