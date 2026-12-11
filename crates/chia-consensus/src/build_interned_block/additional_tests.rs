@@ -119,6 +119,33 @@ fn make_test_coin_spend(parent: [u8; 32], amount: u64) -> chia_protocol::CoinSpe
     )
 }
 
+#[test]
+fn failed_batch_restores_allocator_and_preserves_accepted_spends() {
+    let mut builder = InternedBlockBuilder::new(&TEST_CONSTANTS);
+    let accepted = SpendBundle::new(vec![make_test_coin_spend([1; 32], 1)], Signature::default());
+    assert!(builder.add_spend_bundles([&accepted], 1000).unwrap().0);
+    let pairs_before = builder.allocator.pair_count();
+    let atoms_before = builder.allocator.atom_count();
+    let cost_before = builder.cost();
+
+    let pending = SpendBundle::new(vec![make_test_coin_spend([2; 32], 2)], Signature::default());
+    let mut invalid_spend = make_test_coin_spend([3; 32], 3);
+    invalid_spend.solution = chia_protocol::Program::from(Vec::new());
+    let invalid = SpendBundle::new(vec![invalid_spend], Signature::default());
+    assert!(
+        builder
+            .add_spend_bundles([&pending, &invalid], 2000)
+            .is_err()
+    );
+    assert_eq!(builder.allocator.pair_count(), pairs_before);
+    assert_eq!(builder.allocator.atom_count(), atoms_before);
+    assert_eq!(builder.cost(), cost_before);
+
+    let mut reference = InternedBlockBuilder::new(&TEST_CONSTANTS);
+    assert!(reference.add_spend_bundles([&accepted], 1000).unwrap().0);
+    assert_eq!(builder.finalize().unwrap(), reference.finalize().unwrap());
+}
+
 /// CLVM execution + conditions cost only (excludes generator byte cost).
 fn clvm_execution_cost(bundle: &SpendBundle) -> u64 {
     let mut a = Allocator::new();
