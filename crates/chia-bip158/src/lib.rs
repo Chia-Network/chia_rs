@@ -10,7 +10,8 @@ use std::fmt;
 pub const P: u8 = 20;
 /// Filter size multiplier.
 pub const M: u32 = 1 << 20;
-/// Maximum size of an encoded filter accepted by [`Bip158Filter::from_encoded`].
+/// Maximum number of elements `N` accepted in an encoded filter, and the
+/// maximum number of unique elements accepted by [`Bip158Filter::new`].
 pub const MAX_SIZE: u64 = 0x0200_0000;
 
 /// Errors that can occur while reading an encoded filter.
@@ -31,7 +32,7 @@ impl fmt::Display for Bip158Error {
             Self::NonCanonicalCompactSize => "non-canonical ReadCompactSize()",
             Self::CompactSizeTooLarge => "ReadCompactSize(): size too large",
             Self::ExcessData => "encoded_filter contains excess data",
-            Self::TooManyElements => "N must be <2^32",
+            Self::TooManyElements => "N must be <= MAX_SIZE (2^25)",
         };
         f.write_str(message)
     }
@@ -52,6 +53,9 @@ impl Bip158Filter {
     /// Constructs a filter from an iterator of byte strings.
     ///
     /// Elements are deduplicated by exact byte content before hashing.
+    ///
+    /// Returns [`Bip158Error::TooManyElements`] if there are more than
+    /// [`MAX_SIZE`] unique elements.
     pub fn new<I, T>(elements: I) -> Result<Self, Bip158Error>
     where
         I: IntoIterator<Item = T>,
@@ -66,7 +70,8 @@ impl Bip158Filter {
         if u64::try_from(count).map_or(true, |c| c > MAX_SIZE) {
             return Err(Bip158Error::TooManyElements);
         }
-        let n = u32::try_from(count).map_err(|_| Bip158Error::TooManyElements)?;
+        // count <= MAX_SIZE < u32::MAX, so this cast cannot truncate.
+        let n = count as u32;
         let f = u64::from(n) * u64::from(M);
 
         let mut values: Vec<u64> = unique
@@ -106,7 +111,9 @@ impl Bip158Filter {
         let mut offset = 0usize;
         let count = read_compact_size(encoded, &mut offset)?;
         let payload_offset = offset;
-        let n = u32::try_from(count).map_err(|_| Bip158Error::TooManyElements)?;
+        // read_compact_size rejects values > MAX_SIZE < u32::MAX, so this cast
+        // cannot truncate.
+        let n = count as u32;
         let f = u64::from(n) * u64::from(M);
 
         let mut reader = BitReader::new(&encoded[offset..]);
