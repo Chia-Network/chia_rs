@@ -6,6 +6,9 @@
 use std::collections::HashSet;
 use std::fmt;
 
+#[cfg(test)]
+mod core_vector_data;
+
 /// Golomb-Rice parameter.
 pub const P: u8 = 20;
 /// Filter size multiplier.
@@ -89,7 +92,7 @@ impl Bip158Filter {
             let mut last = 0u64;
             for value in values {
                 let delta = value.wrapping_sub(last);
-                encode_value(&mut writer, delta);
+                encode_value_p(&mut writer, delta);
                 last = value;
             }
             encoded.extend_from_slice(&writer.finish());
@@ -118,7 +121,7 @@ impl Bip158Filter {
 
         let mut reader = BitReader::new(&encoded[offset..]);
         for _ in 0..n {
-            decode_value(&mut reader)?;
+            decode_value_p(&mut reader)?;
         }
 
         if offset + reader.consumed_bytes() < encoded.len() {
@@ -180,7 +183,7 @@ impl Bip158Filter {
         let mut index = 0usize;
 
         for _ in 0..self.n {
-            let Ok(delta) = decode_value(&mut reader) else {
+            let Ok(delta) = decode_value_p(&mut reader) else {
                 return false;
             };
             value = value.wrapping_add(delta);
@@ -200,9 +203,13 @@ impl Bip158Filter {
     }
 }
 
-fn hash_to_range(element: &[u8], f: u64) -> u64 {
-    let hash = siphash24(0, 0, element);
+fn hash_to_range_keyed(k0: u64, k1: u64, element: &[u8], f: u64) -> u64 {
+    let hash = siphash24(k0, k1, element);
     ((u128::from(hash) * u128::from(f)) >> 64) as u64
+}
+
+fn hash_to_range(element: &[u8], f: u64) -> u64 {
+    hash_to_range_keyed(0, 0, element, f)
 }
 
 /// Computes SipHash-2-4 with the given little-endian key words.
@@ -361,15 +368,20 @@ impl BitWriter {
     }
 }
 
-fn encode_value(writer: &mut BitWriter, delta: u64) {
-    let quotient = delta >> P;
+fn encode_value<const BITS: u8>(writer: &mut BitWriter, delta: u64) {
+    let quotient = delta >> BITS;
     for _ in 0..quotient {
         writer.push_bit(true);
     }
     writer.push_bit(false);
-    for bit in (0..P).rev() {
+    for bit in (0..BITS).rev() {
         writer.push_bit((delta >> bit) & 1 != 0);
     }
+}
+
+/// Encodes one Golomb-Rice delta with the Chia parameter P.
+fn encode_value_p(writer: &mut BitWriter, delta: u64) {
+    encode_value::<P>(writer, delta);
 }
 
 struct BitReader<'a> {
@@ -442,7 +454,7 @@ impl<'a> BitReader<'a> {
     }
 }
 
-fn decode_value(reader: &mut BitReader<'_>) -> Result<u64, Bip158Error> {
+fn decode_value<const BITS: u8>(reader: &mut BitReader<'_>) -> Result<u64, Bip158Error> {
     let mut quotient = 0u64;
     loop {
         reader.fill();
@@ -459,13 +471,19 @@ fn decode_value(reader: &mut BitReader<'_>) -> Result<u64, Bip158Error> {
         }
         reader.consume(ones);
     }
-    let remainder = reader.read_bits(P)?;
-    Ok((quotient << P).wrapping_add(remainder))
+    let remainder = reader.read_bits(BITS)?;
+    Ok((quotient << BITS).wrapping_add(remainder))
+}
+
+/// Decodes one Golomb-Rice value with the Chia parameter P.
+fn decode_value_p(reader: &mut BitReader<'_>) -> Result<u64, Bip158Error> {
+    decode_value::<P>(reader)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core_vector_data::CORE_VECTORS;
     use rand::Rng;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
@@ -632,7 +650,7 @@ mod tests {
         assert_eq!(decoded.n(), 1);
 
         let mut reader = BitReader::new(&payload);
-        assert_eq!(decode_value(&mut reader).unwrap(), 0x0180_0123);
+        assert_eq!(decode_value::<P>(&mut reader).unwrap(), 0x0180_0123);
         assert_eq!(reader.consumed_bytes(), payload.len());
 
         for delta in [
@@ -645,10 +663,10 @@ mod tests {
             (1000 << P) | 0x54321,
         ] {
             let mut writer = BitWriter::new();
-            encode_value(&mut writer, delta);
+            encode_value::<P>(&mut writer, delta);
             let payload = writer.finish();
             let mut reader = BitReader::new(&payload);
-            assert_eq!(decode_value(&mut reader).unwrap(), delta);
+            assert_eq!(decode_value::<P>(&mut reader).unwrap(), delta);
             assert_eq!(reader.consumed_bytes(), payload.len());
         }
     }
@@ -819,5 +837,219 @@ mod tests {
             .map(|index| index.to_be_bytes().to_vec())
             .collect();
         check(&large, 5);
+    }
+
+    /// Covers the btcutil#141 case where an element hashes to 0 in the filter range.
+    #[test]
+    fn zero_hash_element_matches() {
+        // Brute forcing big-endian u32 counters with F = 1 * 2^20, the first
+        // counter whose element hashes to range value 0 is 249714.
+        let element = [0x00, 0x03, 0xcf, 0x72];
+        assert_eq!(element, 249_714_u32.to_be_bytes());
+        assert_eq!(hash_to_range(&element, 1 << 20), 0);
+
+        let filter = Bip158Filter::new([element]).unwrap();
+        assert!(filter.matches(&element));
+
+        let decoded = Bip158Filter::from_encoded(filter.encoded()).unwrap();
+        assert!(decoded.matches(&element));
+
+        // N = 1 and the single delta is 0: unary 0 followed by 20 zero bits
+        // gives 21 zero payload bits, i.e. bytes [1, 0, 0, 0].
+        assert_eq!(filter.encoded(), &[1, 0, 0, 0]);
+
+        assert!(!filter.matches(&[0x00, 0x03, 0xcf, 0x73]));
+    }
+
+    /// Covers a zero delta in the middle of the Golomb-Rice stream.
+    #[test]
+    fn delta_zero_mid_stream() {
+        let a: &[u8] = &[0x00, 0x00, 0x02, 0x92];
+        let b: &[u8] = &[0x00, 0x00, 0x07, 0xaf];
+        let c: &[u8] = &[0x63, 0x00, 0x01];
+        let f = 3 * (1 << 20);
+
+        assert_eq!(hash_to_range(a, f), 1_869_249);
+        assert_eq!(hash_to_range(b, f), 1_869_249);
+        assert_eq!(hash_to_range(c, f), 2_639_098);
+
+        let expected = [3, 178, 23, 4, 0, 0, 11, 191, 57];
+        let filter = Bip158Filter::new([a, b, c]).unwrap();
+        assert_eq!(filter.encoded(), &expected);
+
+        let decoded = Bip158Filter::from_encoded(&expected).unwrap();
+        assert_eq!(decoded.n(), 3);
+
+        for element in [a, b, c] {
+            assert!(filter.matches(element));
+            assert!(decoded.matches(element));
+        }
+        assert!(filter.match_any([a]));
+        assert!(filter.match_any([b]));
+        assert!(filter.match_any([c]));
+
+        let mut reader = BitReader::new(&expected[1..]);
+        let values: Vec<u64> = (0..3)
+            .map(|_| decode_value::<P>(&mut reader).unwrap())
+            .collect();
+        assert_eq!(values, [1_869_249, 0, 769_849]);
+    }
+
+    /// Covers rust-bitcoin#4964: empty queries never match, even non-empty filters.
+    #[test]
+    fn match_any_empty_iterator_on_non_empty_filter() {
+        let elements = sha256_elements();
+        let filter = Bip158Filter::new(elements.iter()).unwrap();
+        assert!(!filter.match_any(std::iter::empty::<&[u8]>()));
+
+        let no_queries: Vec<Vec<u8>> = Vec::new();
+        assert!(!filter.match_any(no_queries));
+
+        let empty_filter = Bip158Filter::new(std::iter::empty::<&[u8]>()).unwrap();
+        assert!(!empty_filter.match_any([b"non-empty".as_slice()]));
+        assert!(!empty_filter.match_any([b"".as_slice()]));
+    }
+
+    /// Covers acceptance of non-zero padding bits while preserving the input bytes.
+    #[test]
+    fn non_zero_padding_bits_accepted_verbatim() {
+        let empty: &[u8] = &[];
+        let canonical = Bip158Filter::new([empty]).unwrap();
+        assert_eq!(canonical.encoded(), &[1, 15, 73, 32]);
+
+        // The same 21 payload bits, but the three padding bits are 0b101.
+        let padded = [1, 15, 73, 37];
+        let filter = Bip158Filter::from_encoded(&padded).unwrap();
+        assert_eq!(filter.encoded(), &padded);
+        assert_eq!(filter.n(), 1);
+        assert!(filter.matches(empty));
+        // Bitcoin Core does not check padding bits either, so this is accepted
+        // even though it is not byte-for-byte equal to the canonical encoding.
+        assert_ne!(filter, canonical);
+    }
+
+    // These helpers are parameterised over the Golomb-Rice parameter and take
+    // the SipHash keys, multiplier and size at runtime so they can reproduce
+    // Bitcoin Core's BIP-158 test vectors. The only production changes needed
+    // were the const-generic parameters on encode/decode_value and the keyed
+    // hash helper; they behave identically for the Chia parameters
+    // (k0 = k1 = 0, P = 20, M = 2^20).
+    fn build_with_params<const BITS: u8>(
+        k0: u64,
+        k1: u64,
+        m: u32,
+        elements: &[Vec<u8>],
+    ) -> Vec<u8> {
+        let unique: HashSet<Vec<u8>> = elements.iter().cloned().collect();
+        let n = unique.len() as u32;
+        let f = u64::from(n) * u64::from(m);
+
+        let mut values: Vec<u64> = unique
+            .iter()
+            .map(|element| hash_to_range_keyed(k0, k1, element, f))
+            .collect();
+        values.sort_unstable();
+
+        let mut encoded = Vec::new();
+        write_compact_size(&mut encoded, u64::from(n));
+        if n > 0 {
+            let mut writer = BitWriter::new();
+            let mut last = 0u64;
+            for value in values {
+                encode_value::<BITS>(&mut writer, value.wrapping_sub(last));
+                last = value;
+            }
+            encoded.extend_from_slice(&writer.finish());
+        }
+        encoded
+    }
+
+    fn decode_with_params<const BITS: u8>(encoded: &[u8]) -> Result<Vec<u64>, Bip158Error> {
+        let mut offset = 0usize;
+        let n = read_compact_size(encoded, &mut offset)?;
+
+        let mut reader = BitReader::new(&encoded[offset..]);
+        let mut values = Vec::new();
+        let mut value = 0u64;
+        for _ in 0..n {
+            value = value.wrapping_add(decode_value::<BITS>(&mut reader)?);
+            values.push(value);
+        }
+
+        if offset + reader.consumed_bytes() < encoded.len() {
+            return Err(Bip158Error::ExcessData);
+        }
+        Ok(values)
+    }
+
+    fn match_with_params<const BITS: u8>(
+        k0: u64,
+        k1: u64,
+        m: u32,
+        encoded: &[u8],
+        element: &[u8],
+    ) -> bool {
+        let Ok(values) = decode_with_params::<BITS>(encoded) else {
+            return false;
+        };
+        let n = values.len() as u64;
+        if n == 0 {
+            return false;
+        }
+        let target = hash_to_range_keyed(k0, k1, element, n * u64::from(m));
+        values.binary_search(&target).is_ok()
+    }
+
+    /// Cross-checks the codec primitives (Golomb-Rice encode/decode, bit streams,
+    /// CompactSize and hash-to-range) against Bitcoin Core's basic filter vectors.
+    /// It does not drive Bip158Filter itself, which uses the fixed Chia parameters.
+    #[test]
+    fn core_blockfilter_vectors() {
+        const ABSENT: &[u8] = b"definitely-not-an-element-of-the-filter";
+
+        for vector in CORE_VECTORS {
+            let height = vector.height;
+            let note = vector.note;
+            let label = format!("height {height} ({note})");
+
+            let mut internal = hex::decode(vector.block_hash).unwrap();
+            internal.reverse();
+            let k0 = u64::from_le_bytes(internal[..8].try_into().unwrap());
+            let k1 = u64::from_le_bytes(internal[8..16].try_into().unwrap());
+
+            let elements: Vec<Vec<u8>> = vector
+                .elements
+                .iter()
+                .map(|element| hex::decode(element).unwrap())
+                .collect();
+            let expected = hex::decode(vector.filter).unwrap();
+
+            let built = build_with_params::<19>(k0, k1, 784_931, &elements);
+            assert_eq!(built, expected, "{label}");
+
+            let decoded = decode_with_params::<19>(&expected).unwrap();
+            assert_eq!(decoded.len(), elements.len(), "{label}");
+            assert!(decoded.windows(2).all(|pair| pair[0] <= pair[1]), "{label}");
+
+            for element in &elements {
+                assert!(
+                    match_with_params::<19>(k0, k1, 784_931, &expected, element),
+                    "{label}"
+                );
+            }
+
+            if elements.is_empty() {
+                assert_eq!(expected, vec![0], "{label}");
+                assert!(
+                    !match_with_params::<19>(k0, k1, 784_931, &expected, b""),
+                    "{label}"
+                );
+            } else {
+                assert!(
+                    !match_with_params::<19>(k0, k1, 784_931, &expected, ABSENT),
+                    "{label}"
+                );
+            }
+        }
     }
 }
