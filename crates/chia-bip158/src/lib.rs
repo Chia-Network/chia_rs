@@ -45,6 +45,7 @@ pub struct Bip158Filter {
     n: u32,
     f: u64,
     encoded: Vec<u8>,
+    payload_offset: usize,
 }
 
 impl Bip158Filter {
@@ -62,6 +63,9 @@ impl Bip158Filter {
             .collect();
 
         let count = unique.len();
+        if u64::try_from(count).map_or(true, |c| c > MAX_SIZE) {
+            return Err(Bip158Error::TooManyElements);
+        }
         let n = u32::try_from(count).map_err(|_| Bip158Error::TooManyElements)?;
         let f = u64::from(n) * u64::from(M);
 
@@ -73,6 +77,7 @@ impl Bip158Filter {
 
         let mut encoded = Vec::new();
         write_compact_size(&mut encoded, u64::from(n));
+        let payload_offset = encoded.len();
 
         if n > 0 {
             let mut writer = BitWriter::new();
@@ -85,7 +90,12 @@ impl Bip158Filter {
             encoded.extend_from_slice(&writer.finish());
         }
 
-        Ok(Self { n, f, encoded })
+        Ok(Self {
+            n,
+            f,
+            encoded,
+            payload_offset,
+        })
     }
 
     /// Parses and validates an encoded filter.
@@ -95,6 +105,7 @@ impl Bip158Filter {
     pub fn from_encoded(encoded: &[u8]) -> Result<Self, Bip158Error> {
         let mut offset = 0usize;
         let count = read_compact_size(encoded, &mut offset)?;
+        let payload_offset = offset;
         let n = u32::try_from(count).map_err(|_| Bip158Error::TooManyElements)?;
         let f = u64::from(n) * u64::from(M);
 
@@ -111,6 +122,7 @@ impl Bip158Filter {
             n,
             f,
             encoded: encoded.to_vec(),
+            payload_offset,
         })
     }
 
@@ -143,11 +155,6 @@ impl Bip158Filter {
             return false;
         }
 
-        let mut offset = 0usize;
-        if read_compact_size(&self.encoded, &mut offset).is_err() {
-            return false;
-        }
-
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut queries: Vec<u64> = Vec::new();
         for element in elements {
@@ -161,7 +168,7 @@ impl Bip158Filter {
         }
         queries.sort_unstable();
 
-        let mut reader = BitReader::new(&self.encoded[offset..]);
+        let mut reader = BitReader::new(&self.encoded[self.payload_offset..]);
         let mut value = 0u64;
         let mut index = 0usize;
 
@@ -424,7 +431,7 @@ impl<'a> BitReader<'a> {
     }
 
     fn consumed_bytes(&self) -> usize {
-        (self.bits_consumed as usize).div_ceil(8)
+        self.bits_consumed.div_ceil(8) as usize
     }
 }
 
@@ -716,5 +723,94 @@ mod tests {
                 assert!(decoded.matches(element));
             }
         }
+    }
+
+    fn compact_size_len(value: u64) -> usize {
+        if value < 253 {
+            1
+        } else if value <= 0xffff {
+            3
+        } else if value <= 0xffff_ffff {
+            5
+        } else {
+            9
+        }
+    }
+
+    #[test]
+    fn reject_too_many_elements_in_header() {
+        let mut encoded = vec![254u8];
+        encoded.extend_from_slice(&((MAX_SIZE + 1) as u32).to_le_bytes());
+        assert_eq!(
+            Bip158Filter::from_encoded(&encoded).unwrap_err(),
+            Bip158Error::CompactSizeTooLarge
+        );
+
+        let mut encoded = vec![255u8];
+        encoded.extend_from_slice(&0x1_0000_0000u64.to_le_bytes());
+        assert_eq!(
+            Bip158Filter::from_encoded(&encoded).unwrap_err(),
+            Bip158Error::CompactSizeTooLarge
+        );
+
+        let mut encoded = vec![254u8];
+        encoded.extend_from_slice(&(MAX_SIZE as u32).to_le_bytes());
+        assert_eq!(
+            Bip158Filter::from_encoded(&encoded).unwrap_err(),
+            Bip158Error::EndOfData
+        );
+    }
+
+    #[test]
+    fn payload_offset_and_matching() {
+        fn check(elements: &[Vec<u8>], expected_prefix: usize) {
+            let filter = Bip158Filter::new(elements.iter()).unwrap();
+            assert_eq!(filter.payload_offset, expected_prefix);
+            assert_eq!(compact_size_len(u64::from(filter.n())), expected_prefix);
+
+            let decoded = Bip158Filter::from_encoded(filter.encoded()).unwrap();
+            assert_eq!(decoded.payload_offset, filter.payload_offset);
+            assert_eq!(decoded.n(), filter.n());
+            assert_eq!(decoded.encoded(), filter.encoded());
+
+            let stride = elements.len().div_ceil(256).max(1);
+            for element in elements.iter().step_by(stride) {
+                assert!(filter.matches(element));
+                assert!(decoded.matches(element));
+            }
+
+            assert!(!filter.match_any(std::iter::empty::<&[u8]>()));
+            assert!(!decoded.match_any(std::iter::empty::<&[u8]>()));
+
+            if !elements.is_empty() {
+                assert!(filter.match_any(elements.iter()));
+                assert!(decoded.match_any(elements.iter()));
+            }
+
+            let absent = (0u32..1024)
+                .map(|index| format!("absent-{index}").into_bytes())
+                .find(|candidate| !filter.matches(candidate))
+                .expect("an absent element exists");
+            assert!(!decoded.matches(&absent));
+        }
+
+        check(&[], 1);
+
+        check(&[b"single".to_vec()], 1);
+
+        let few: Vec<Vec<u8>> = (0..10u32)
+            .map(|index| format!("element-{index}").into_bytes())
+            .collect();
+        check(&few, 1);
+
+        let medium: Vec<Vec<u8>> = (0..253u32)
+            .map(|index| index.to_be_bytes().to_vec())
+            .collect();
+        check(&medium, 3);
+
+        let large: Vec<Vec<u8>> = (0..70000u32)
+            .map(|index| index.to_be_bytes().to_vec())
+            .collect();
+        check(&large, 5);
     }
 }
