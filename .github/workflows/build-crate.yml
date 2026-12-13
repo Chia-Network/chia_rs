@@ -88,6 +88,7 @@ jobs:
       fail-fast: false
       matrix:
         package:
+          - name: chia-bip158
           - name: chia-consensus
             env:
               # EXAMPLE_ as an example and to appease actionlint

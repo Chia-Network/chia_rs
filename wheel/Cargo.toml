@@ -42,3 +42,4 @@ chia-client = { workspace = true }
 chia-traits = { workspace = true }
 chia-pos2 = { workspace = true }
 chia-sha2 = { workspace = true }
+chia-bip158 = { workspace = true }

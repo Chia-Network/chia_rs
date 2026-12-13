@@ -133,6 +133,7 @@ cargo run --release --bin gen-corpus -- --help
 
 The following crates have fuzzers:
 
+- chia-bip158
 - chia-bls
 - chia-consensus
 - chia-protocol

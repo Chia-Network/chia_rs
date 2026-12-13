@@ -1,0 +1,18 @@
+[package]
+name = "chia-bip158"
+version.workspace = true
+edition = "2024"
+license = "Apache-2.0"
+description = "Pure Rust BIP-158 style Golomb-coded set filter used by Chia"
+homepage = "https://github.com/Chia-Network/chia_rs"
+repository = "https://github.com/Chia-Network/chia_rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+hex = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
