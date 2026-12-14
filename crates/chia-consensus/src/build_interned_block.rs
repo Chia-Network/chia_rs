@@ -173,26 +173,38 @@ impl InternedBlockBuilder {
         let mut new_byte_cost = 0u64;
         let mut cumulative_signature = Signature::default();
         let checkpoint = a.checkpoint();
-        for bundle in bundles {
-            for spend in &bundle.borrow().coin_spends {
-                new_byte_cost += Self::spend_vbytes(spend)? * self.cost_per_byte;
+        let appended = (|| -> Result<()> {
+            for bundle in bundles {
+                for spend in &bundle.borrow().coin_spends {
+                    new_byte_cost += Self::spend_vbytes(spend)? * self.cost_per_byte;
 
-                // solution
-                let solution = node_from_bytes_backrefs(a, spend.solution.as_ref())?;
-                let item = a.new_pair(solution, NodePtr::NIL)?;
-                // amount
-                let amount = a.new_number(spend.coin.amount.into())?;
-                let item = a.new_pair(amount, item)?;
-                // puzzle reveal
-                let puzzle = node_from_bytes_backrefs(a, spend.puzzle_reveal.as_ref())?;
-                let item = a.new_pair(puzzle, item)?;
-                // parent-id
-                let parent_id = a.new_atom(&spend.coin.parent_coin_info)?;
-                let item = a.new_pair(parent_id, item)?;
+                    // solution
+                    let solution = node_from_bytes_backrefs(a, spend.solution.as_ref())?;
+                    let item = a.new_pair(solution, NodePtr::NIL)?;
+                    // amount
+                    let amount = a.new_number(spend.coin.amount.into())?;
+                    let item = a.new_pair(amount, item)?;
+                    // puzzle reveal
+                    let puzzle = node_from_bytes_backrefs(a, spend.puzzle_reveal.as_ref())?;
+                    let item = a.new_pair(puzzle, item)?;
+                    // parent-id
+                    let parent_id = a.new_atom(&spend.coin.parent_coin_info)?;
+                    let item = a.new_pair(parent_id, item)?;
 
-                spend_list = a.new_pair(item, spend_list)?;
+                    spend_list = a.new_pair(item, spend_list)?;
+                }
+                cumulative_signature.aggregate(&bundle.borrow().aggregated_signature);
             }
-            cumulative_signature.aggregate(&bundle.borrow().aggregated_signature);
+
+            // Keep room for the outer list pair allocated by finalize().
+            let checkpoint_before_wrapper = a.checkpoint();
+            a.new_pair(spend_list, NodePtr::NIL)?;
+            a.restore_checkpoint(&checkpoint_before_wrapper);
+            Ok(())
+        })();
+        if let Err(error) = appended {
+            a.restore_checkpoint(&checkpoint);
+            return Err(error);
         }
 
         let new_total_byte_cost = self.byte_cost + new_byte_cost;
