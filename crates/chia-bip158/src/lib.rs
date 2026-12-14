@@ -75,7 +75,7 @@ impl Bip158Filter {
         let payload_offset = encoded.len();
 
         if n > 0 {
-            let mut writer = BitWriter::new();
+            let mut writer = BitWriter::with_capacity(count);
             let mut last = 0u64;
             for value in values {
                 let delta = value.wrapping_sub(last);

@@ -3,48 +3,106 @@
 use crate::P;
 use crate::error::Bip158Error;
 
+/// Buffers bits in a u64 accumulator, most significant bit first.
+/// Invariant: `bits` is the number of pending bits in the low bits of
+/// `accumulator` and is always less than 64 between calls.
 pub(crate) struct BitWriter {
     bytes: Vec<u8>,
-    current: u8,
-    filled: u8,
+    accumulator: u64,
+    bits: u32,
+}
+
+/// Returns a mask of the low `count` bits; `count >= 64` gives all ones.
+const fn bit_mask(count: u32) -> u64 {
+    if count >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << count) - 1
+    }
 }
 
 impl BitWriter {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn with_capacity(element_count: usize) -> Self {
+        // About P + 2 bits per element on average, plus one flush word.
+        let capacity = element_count.saturating_mul(usize::from(P) + 2) / 8 + 8;
         Self {
-            bytes: Vec::new(),
-            current: 0,
-            filled: 0,
+            bytes: Vec::with_capacity(capacity),
+            accumulator: 0,
+            bits: 0,
         }
     }
 
-    fn push_bit(&mut self, bit: bool) {
-        self.current = (self.current << 1) | u8::from(bit);
-        self.filled += 1;
-        if self.filled == 8 {
-            self.bytes.push(self.current);
-            self.current = 0;
-            self.filled = 0;
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        Self::with_capacity(0)
+    }
+
+    fn flush_word(&mut self) {
+        self.bytes
+            .extend_from_slice(&self.accumulator.to_be_bytes());
+        self.accumulator = 0;
+        self.bits = 0;
+    }
+
+    /// Appends the low `count` bits of `value`, most significant bit first.
+    /// `count` must be at most 64; bits of `value` above `count` are ignored.
+    pub(crate) fn write_bits(&mut self, value: u64, count: u32) {
+        if count == 0 {
+            return;
         }
+        debug_assert!(count <= 64);
+        let value = value & bit_mask(count);
+
+        // Required: the fit path below would shift accumulator by 64 here.
+        if self.bits == 0 && count == 64 {
+            self.bytes.extend_from_slice(&value.to_be_bytes());
+            return;
+        }
+
+        let space = 64 - self.bits;
+        if count <= space {
+            self.accumulator = (self.accumulator << count) | value;
+            self.bits += count;
+            if self.bits == 64 {
+                self.flush_word();
+            }
+            return;
+        }
+
+        let take = space;
+        let chunk = value >> (count - take);
+        self.accumulator = (self.accumulator << take) | chunk;
+        self.flush_word();
+
+        let remaining = count - take;
+        self.accumulator = value & bit_mask(remaining);
+        self.bits = remaining;
     }
 
     pub(crate) fn finish(mut self) -> Vec<u8> {
-        if self.filled > 0 {
-            self.bytes.push(self.current << (8 - self.filled));
+        if self.bits > 0 {
+            let byte_count = self.bits.div_ceil(8);
+            let pad = byte_count * 8 - self.bits;
+            let padded = self.accumulator << pad;
+            self.bytes
+                .extend_from_slice(&padded.to_be_bytes()[8 - byte_count as usize..]);
         }
         self.bytes
     }
 }
 
 pub(crate) fn encode_value<const BITS: u8>(writer: &mut BitWriter, delta: u64) {
-    let quotient = delta >> BITS;
-    for _ in 0..quotient {
-        writer.push_bit(true);
+    const { assert!(BITS < 64) };
+    let mut quotient = delta >> BITS;
+    while quotient >= 64 {
+        writer.write_bits(u64::MAX, 64);
+        quotient -= 64;
     }
-    writer.push_bit(false);
-    for bit in (0..BITS).rev() {
-        writer.push_bit((delta >> bit) & 1 != 0);
+    if quotient > 0 {
+        writer.write_bits(u64::MAX, quotient as u32);
     }
+    writer.write_bits(0, 1);
+    writer.write_bits(delta, u32::from(BITS));
 }
 
 /// Encodes one Golomb-Rice delta with the Chia parameter P.

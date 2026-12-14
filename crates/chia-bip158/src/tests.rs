@@ -178,6 +178,9 @@ fn decoding_large_unary_runs_and_word_boundaries() {
         (7 << P) | 0xabc,
         (64 << P) | 0x12345,
         (1000 << P) | 0x54321,
+        (63 << P) | 1,
+        (65 << P) | 1,
+        1_000_000 << P,
     ] {
         let mut writer = BitWriter::new();
         encode_value::<P>(&mut writer, delta);
@@ -443,6 +446,69 @@ fn non_zero_padding_bits_accepted_verbatim() {
     // Bitcoin Core does not check padding bits either, so this is accepted
     // even though it is not byte-for-byte equal to the canonical encoding.
     assert_ne!(filter, canonical);
+}
+
+/// Packs `(value, count)` writes MSB-first, zero-padding the final byte.
+fn pack_bits_reference(writes: &[(u64, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut byte = 0u8;
+    let mut used = 0u32;
+    for &(value, count) in writes {
+        for bit in (0..count).rev() {
+            byte = (byte << 1) | ((value >> bit) & 1) as u8;
+            used += 1;
+            if used == 8 {
+                out.push(byte);
+                byte = 0;
+                used = 0;
+            }
+        }
+    }
+    if used > 0 {
+        out.push(byte << (8 - used));
+    }
+    out
+}
+
+/// Writes every (value, count) pair to a fresh BitWriter and returns the finished bytes.
+fn write_all(writes: &[(u64, u32)]) -> Vec<u8> {
+    let mut writer = BitWriter::with_capacity(0);
+    for &(value, count) in writes {
+        writer.write_bits(value, count);
+    }
+    writer.finish()
+}
+
+#[test]
+fn bit_writer_matches_bit_by_bit_reference() {
+    let mut rng = ChaCha20Rng::seed_from_u64(0xb158_5eed);
+
+    // Case A: random write sequences, including zero-length and 64-bit writes.
+    for _ in 0..2000 {
+        let writes: Vec<(u64, u32)> = (0..rng.random_range(1..=40))
+            .map(|_| (rng.random::<u64>(), rng.random_range(0..=64)))
+            .collect();
+        assert_eq!(write_all(&writes), pack_bits_reference(&writes));
+    }
+
+    // Case B: totals around word boundaries, split into fixed-size chunks.
+    for k in 0..3u32 {
+        for r in 0..64u32 {
+            let total = k * 64 + r;
+            for split in 1..=64u32 {
+                let mut writes = Vec::new();
+                let mut left = total;
+                let mut value = 0xdead_beef_1234_5678u64;
+                while left > 0 {
+                    let count = split.min(left);
+                    writes.push((value, count));
+                    value = value.rotate_left(7) ^ u64::from(count);
+                    left -= count;
+                }
+                assert_eq!(write_all(&writes), pack_bits_reference(&writes));
+            }
+        }
+    }
 }
 
 // These helpers are parameterised over the Golomb-Rice parameter and take
