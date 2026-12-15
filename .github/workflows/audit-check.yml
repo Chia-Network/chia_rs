@@ -16,4 +16,4 @@ jobs:
       - name: install cargo audit
         run: cargo install cargo-audit --locked
       - name: cargo audit
-        run: cargo audit --ignore RUSTSEC-2023-0071
+        run: cargo audit
