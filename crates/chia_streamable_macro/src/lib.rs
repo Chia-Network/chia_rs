@@ -4,12 +4,15 @@ use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use quote::quote;
+use syn::punctuated::Punctuated;
 use syn::token::Pub;
 use syn::{
     Data, DeriveInput, Expr, Fields, FieldsNamed, FieldsUnnamed, Index, Lit, Type, Visibility,
     parse_macro_input,
 };
 
+/// Use `no_arbitrary` to supply a manual `Arbitrary` implementation when the
+/// fields must satisfy joint constraints. Flags can be combined with commas.
 #[proc_macro_attribute]
 pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
     let found_crate =
@@ -23,11 +26,13 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    let is_message = &attr.to_string() == "message";
-    let is_subclass = &attr.to_string() == "subclass";
-    let no_serde = &attr.to_string() == "no_serde";
-    let no_json = &attr.to_string() == "no_json";
-    let no_streamable = &attr.to_string() == "no_streamable";
+    let flags = parse_macro_input!(attr with Punctuated::<Ident, syn::Token![,]>::parse_terminated);
+    let has_flag = |name: &str| flags.iter().any(|flag| flag == name);
+    let is_message = has_flag("message");
+    let is_subclass = has_flag("subclass");
+    let no_serde = has_flag("no_serde");
+    let no_json = has_flag("no_json");
+    let no_streamable = has_flag("no_streamable");
 
     let mut input: DeriveInput = parse_macro_input!(item);
     let name = input.ident.clone();
@@ -128,6 +133,12 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         };
 
+        let arbitrary = if has_flag("no_arbitrary") {
+            TokenStream2::default()
+        } else {
+            quote!(#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))])
+        };
+
         quote! {
             #[cfg_attr(
                 feature = "py-bindings", pyo3::pyclass(from_py_object, #class_attrs), derive(
@@ -137,7 +148,7 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
             )]
             #json_dict
             #main_derives
-            #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+            #arbitrary
             #serde
         }
     } else {

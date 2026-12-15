@@ -73,3 +73,26 @@ pub use crate::weight_proof::*;
 
 #[cfg(feature = "py-bindings")]
 pub use crate::lazy_node::*;
+
+#[cfg(all(test, feature = "arbitrary"))]
+mod no_arbitrary_tests {
+    use arbitrary::{Arbitrary, Unstructured};
+    use chia_streamable_macro::streamable;
+
+    #[streamable(no_arbitrary, no_serde)]
+    struct Version {
+        value: u8,
+    }
+
+    impl<'a> Arbitrary<'a> for Version {
+        fn arbitrary(input: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
+            Ok(Self::new(input.int_in_range(0..=1)?))
+        }
+    }
+
+    #[test]
+    fn version_uses_manual_arbitrary() {
+        let version = Version::arbitrary(&mut Unstructured::new(&[0xff])).unwrap();
+        assert_eq!(version.value, 1);
+    }
+}
