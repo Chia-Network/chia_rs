@@ -19,10 +19,14 @@ pub fn test_streamable<T: Streamable + std::fmt::Debug + PartialEq>(obj: &T) {
     let obj3 = T::from_bytes_unchecked(&bytes).unwrap();
     assert_eq!(obj, &obj3);
 
-    let mut ctx = Sha256::new();
-    ctx.update(&bytes);
-    let expect_hash: [u8; 32] = ctx.finalize();
-    assert_eq!(obj.hash(), expect_hash);
+    let hash = obj.hash();
+    // Hashing can omit or replace serialized witness bytes, so only witness-free
+    // types guarantee that the protocol hash equals SHA-256 of the wire bytes.
+    if !T::MAY_HAVE_WITNESS {
+        let mut digest = Sha256::new();
+        digest.update(&bytes);
+        assert_eq!(hash, digest.finalize());
+    }
 
     // make sure input too large is an error
     let mut corrupt_bytes = bytes.clone();

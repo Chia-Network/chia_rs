@@ -40,6 +40,9 @@ pub struct UnfinishedBlock {
 }
 
 impl Streamable for UnfinishedBlock {
+    const MAY_HAVE_WITNESS: bool =
+        Foliage::MAY_HAVE_WITNESS || RewardChainBlockUnfinished::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.finished_sub_slots.update_digest(digest);
         self.reward_chain_block.update_digest(digest);
@@ -215,6 +218,11 @@ mod tests {
     use crate::{FoliageBlockData, PoolTarget, ProofOfSpace};
     use chia_bls::{G1Element, G2Element};
     use rstest::rstest;
+
+    const _: () = {
+        assert!(crate::RespondUnfinishedBlock::MAY_HAVE_WITNESS);
+        assert!(!crate::NewUnfinishedBlock::MAY_HAVE_WITNESS);
+    };
 
     fn make_proof_of_space() -> ProofOfSpace {
         ProofOfSpace::new(

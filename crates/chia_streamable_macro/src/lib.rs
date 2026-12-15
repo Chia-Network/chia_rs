@@ -152,7 +152,11 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
-#[proc_macro_derive(Streamable)]
+/// A `#[witness]` type contributes no bytes to the protocol digest. On a
+/// struct field, the marker skips that whole field (including container
+/// prefixes). Both are still serialized and parsed normally. Unmarked fields
+/// contribute their own digest and propagate their type's `MAY_HAVE_WITNESS`.
+#[proc_macro_derive(Streamable, attributes(witness))]
 pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
     let found_crate = crate_name("chia-traits").expect("chia-traits is present in `Cargo.toml`");
 
@@ -164,7 +168,28 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
         }
     };
 
-    let DeriveInput { ident, data, .. } = parse_macro_input!(input);
+    let input = parse_macro_input!(input);
+    derive_streamable(&crate_name, input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn witness_marker(attrs: &[syn::Attribute]) -> syn::Result<bool> {
+    if let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("witness")) {
+        attr.meta.require_path_only()?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+fn derive_streamable(crate_name: &TokenStream2, input: DeriveInput) -> syn::Result<TokenStream2> {
+    let DeriveInput {
+        ident, data, attrs, ..
+    } = input;
+    let type_witness = witness_marker(&attrs)?;
+    let mut marked = type_witness;
+    let mut digest_members = Vec::new();
 
     let mut fnames = Vec::<Ident>::new();
     let mut findices = Vec::<Index>::new();
@@ -174,6 +199,12 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
             let mut names = Vec::<Ident>::new();
             let mut values = Vec::<u8>::new();
             for v in &e.variants {
+                if witness_marker(&v.attrs)? {
+                    return Err(syn::Error::new_spanned(
+                        v,
+                        "mark the enum type or a struct field with #[witness]",
+                    ));
+                }
                 names.push(v.ident.clone());
                 let Some((_, expr)) = &v.discriminant else {
                     panic!("unsupported enum");
@@ -191,8 +222,12 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
             }
             let ret = quote! {
                 impl #crate_name::Streamable for #ident {
+                    const MAY_HAVE_WITNESS: bool = #type_witness;
+
                     fn update_digest(&self, digest: &mut chia_sha2::Sha256) {
-                        <u8 as #crate_name::Streamable>::update_digest(&(*self as u8), digest);
+                        if !#type_witness {
+                            <u8 as #crate_name::Streamable>::update_digest(&(*self as u8), digest);
+                        }
                     }
                     fn stream(&self, out: &mut Vec<u8>) -> #crate_name::chia_error::Result<()> {
                         <u8 as #crate_name::Streamable>::stream(&(*self as u8), out)
@@ -206,34 +241,47 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
                     }
                 }
             };
-            return ret.into();
+            return Ok(ret);
         }
         Data::Union(_) => {
             panic!("Streamable does not support Unions");
         }
-        Data::Struct(s) => match s.fields {
-            Fields::Unnamed(FieldsUnnamed { unnamed, .. }) => {
-                for (index, f) in unnamed.iter().enumerate() {
-                    findices.push(Index::from(index));
-                    ftypes.push(f.ty.clone());
+        Data::Struct(s) => {
+            for (member, field) in s.fields.members().zip(&s.fields) {
+                if witness_marker(&field.attrs)? {
+                    marked = true;
+                } else if !type_witness {
+                    digest_members.push(member);
                 }
             }
-            Fields::Unit => {}
-            Fields::Named(FieldsNamed { named, .. }) => {
-                for f in &named {
-                    fnames.push(f.ident.as_ref().unwrap().clone());
-                    ftypes.push(f.ty.clone());
+            match s.fields {
+                Fields::Unnamed(FieldsUnnamed { unnamed, .. }) => {
+                    for (index, f) in unnamed.iter().enumerate() {
+                        findices.push(Index::from(index));
+                        ftypes.push(f.ty.clone());
+                    }
+                }
+                Fields::Unit => {}
+                Fields::Named(FieldsNamed { named, .. }) => {
+                    for f in &named {
+                        fnames.push(f.ident.as_ref().unwrap().clone());
+                        ftypes.push(f.ty.clone());
+                    }
                 }
             }
-        },
+        }
     }
 
+    let digest_impl = quote! {
+        const MAY_HAVE_WITNESS: bool = #marked #( || <#ftypes as #crate_name::Streamable>::MAY_HAVE_WITNESS )*;
+        fn update_digest(&self, digest: &mut chia_sha2::Sha256) {
+            #(self.#digest_members.update_digest(digest);)*
+        }
+    };
     if !fnames.is_empty() {
         let ret = quote! {
             impl #crate_name::Streamable for #ident {
-                fn update_digest(&self, digest: &mut chia_sha2::Sha256) {
-                    #(self.#fnames.update_digest(digest);)*
-                }
+                #digest_impl
                 fn stream(&self, out: &mut Vec<u8>) -> #crate_name::chia_error::Result<()> {
                     #(self.#fnames.stream(out)?;)*
                     Ok(())
@@ -243,13 +291,11 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
                 }
             }
         };
-        ret.into()
+        Ok(ret)
     } else if !findices.is_empty() {
         let ret = quote! {
             impl #crate_name::Streamable for #ident {
-                fn update_digest(&self, digest: &mut chia_sha2::Sha256) {
-                    #(self.#findices.update_digest(digest);)*
-                }
+                #digest_impl
                 fn stream(&self, out: &mut Vec<u8>) -> #crate_name::chia_error::Result<()> {
                     #(self.#findices.stream(out)?;)*
                     Ok(())
@@ -259,12 +305,12 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
                 }
             }
         };
-        ret.into()
+        Ok(ret)
     } else {
         // this is an empty type (Unit)
         let ret = quote! {
             impl #crate_name::Streamable for #ident {
-                fn update_digest(&self, _digest: &mut chia_sha2::Sha256) {}
+                #digest_impl
                 fn stream(&self, _out: &mut Vec<u8>) -> #crate_name::chia_error::Result<()> {
                     Ok(())
                 }
@@ -273,6 +319,6 @@ pub fn chia_streamable_macro(input: TokenStream) -> TokenStream {
                 }
             }
         };
-        ret.into()
+        Ok(ret)
     }
 }
