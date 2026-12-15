@@ -252,12 +252,16 @@ mod tests {
             Some(Box::new(G2Element::default())),
             Bytes32::default(),
             Bytes32::default(),
+            0,
+            None,
         );
         Foliage::new(
             Bytes32::default(),
             Bytes32::default(),
             foliage_block_data,
-            G2Element::default(),
+            Some(G2Element::default()),
+            None,
+            None,
             None,
             None,
         )

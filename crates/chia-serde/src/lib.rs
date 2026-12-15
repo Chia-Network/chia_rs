@@ -25,81 +25,65 @@ where
     D: Deserializer<'de>,
     T: TryFrom<Vec<u8>>,
 {
-    if deserializer.is_human_readable() {
-        struct HexOrBytesVisitor;
+    de_bytes_with_limit::<D, T, { usize::MAX }>(deserializer)
+}
 
-        impl Visitor<'_> for HexOrBytesVisitor {
-            type Value = Vec<u8>;
+/// Decode the same byte representation as `de_bytes`, checking its length before
+/// copying borrowed bytes or decoding hex.
+pub fn de_bytes_with_limit<'de, D, T, const MAX: usize>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: TryFrom<Vec<u8>>,
+{
+    struct BytesVisitor<const MAX: usize>;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a byte buffer or hex string with an optional 0x prefix")
+    impl<const MAX: usize> BytesVisitor<MAX> {
+        fn check_size<E: de::Error>(len: usize) -> Result<(), E> {
+            if len > MAX {
+                return Err(E::custom("sequence too large"));
             }
-
-            fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E> {
-                Ok(v.to_vec())
-            }
-
-            fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E> {
-                Ok(v)
-            }
-
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if let Some(rest) = v.strip_prefix("0x") {
-                    Ok(hex::decode(rest).map_err(de::Error::custom)?)
-                } else if let Some(rest) = v.strip_prefix("0X") {
-                    Ok(hex::decode(rest).map_err(de::Error::custom)?)
-                } else {
-                    Ok(hex::decode(v).map_err(de::Error::custom)?)
-                }
-            }
-
-            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                self.visit_str(&v)
-            }
+            Ok(())
         }
-
-        let bytes = deserializer.deserialize_any(HexOrBytesVisitor)?;
-        let length = bytes.len();
-
-        bytes.try_into().map_err(|_: T::Error| {
-            de::Error::custom(format_args!(
-                "Can't convert a byte buffer of length {length} to the output type."
-            ))
-        })
-    } else {
-        struct BytesVisitor;
-
-        impl Visitor<'_> for BytesVisitor {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a byte buffer")
-            }
-
-            fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E> {
-                Ok(v.to_vec())
-            }
-
-            fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E> {
-                Ok(v)
-            }
-        }
-
-        let bytes = deserializer.deserialize_byte_buf(BytesVisitor)?;
-        let length = bytes.len();
-
-        bytes.try_into().map_err(|_: T::Error| {
-            de::Error::custom(format_args!(
-                "Can't convert a byte buffer of length {length} to the output type."
-            ))
-        })
     }
+
+    impl<const MAX: usize> Visitor<'_> for BytesVisitor<MAX> {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a byte buffer or hex string with an optional 0x prefix")
+        }
+
+        fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+            Self::check_size(bytes.len())?;
+            Ok(bytes.to_vec())
+        }
+
+        fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+            Self::check_size(bytes.len())?;
+            Ok(bytes)
+        }
+
+        fn visit_str<E: de::Error>(self, hex: &str) -> Result<Self::Value, E> {
+            let hex = hex
+                .strip_prefix("0x")
+                .or_else(|| hex.strip_prefix("0X"))
+                .unwrap_or(hex);
+            Self::check_size(hex.len().div_ceil(2))?;
+            hex::decode(hex).map_err(E::custom)
+        }
+    }
+
+    let bytes = if deserializer.is_human_readable() {
+        deserializer.deserialize_any(BytesVisitor::<MAX>)?
+    } else {
+        deserializer.deserialize_bytes(BytesVisitor::<MAX>)?
+    };
+    let length = bytes.len();
+    bytes.try_into().map_err(|_: T::Error| {
+        de::Error::custom(format_args!(
+            "Can't convert a byte buffer of length {length} to the output type."
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -152,6 +136,11 @@ mod tests {
         let mut de = bincode::Deserializer::from_slice(&output, bincode::options());
         let bytes = de_bytes::<_, Vec<u8>>(&mut de)?;
         assert_eq!(bytes, original);
+
+        let mut de = bincode::Deserializer::from_slice(&output, bincode::options());
+        assert_eq!(de_bytes_with_limit::<_, Vec<u8>, 5>(&mut de)?, original);
+        let mut de = bincode::Deserializer::from_slice(&output, bincode::options());
+        assert!(de_bytes_with_limit::<_, Vec<u8>, 4>(&mut de).is_err());
 
         Ok(())
     }

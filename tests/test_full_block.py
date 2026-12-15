@@ -3,6 +3,8 @@ from __future__ import annotations
 import struct
 from typing import Optional
 
+import pytest
+
 from chia_rs.sized_ints import uint8, uint16, uint32, uint64, uint128
 from chia_rs.sized_bytes import bytes32
 
@@ -13,6 +15,7 @@ from chia_rs import (
     FullBlock,
     G1Element,
     G2Element,
+    HeaderBlock,
     PoolTarget,
     ProofOfSpace,
     Program,
@@ -70,9 +73,94 @@ def make_reward_chain_block() -> RewardChainBlock:
 def make_foliage() -> Foliage:
     pool_target = PoolTarget(ZERO_32, uint32(0))
     foliage_block_data = FoliageBlockData(
-        ZERO_32, pool_target, G2Element(), ZERO_32, ZERO_32
+        ZERO_32, pool_target, G2Element(), ZERO_32, ZERO_32, uint8(0), None
     )
-    return Foliage(ZERO_32, ZERO_32, foliage_block_data, G2Element(), None, None)
+    return Foliage(
+        ZERO_32, ZERO_32, foliage_block_data, G2Element(), None, None, None, None
+    )
+
+
+def test_foliage_digest_omits_shrincs_signatures() -> None:
+    legacy = make_foliage()
+    foliage = legacy.replace(
+        foliage_block_data=legacy.foliage_block_data.replace(version=uint8(1)),
+        foliage_block_data_signature=None,
+        foliage_transaction_block_hash=bytes32.zeros,
+        foliage_block_data_signature2=b"s" * 548,
+        foliage_transaction_block_signature2=b"t" * 5777,
+    )
+    modified = foliage.replace(
+        foliage_block_data_signature2=b"u" * 5777,
+        foliage_transaction_block_signature2=None,
+    )
+    assert Foliage.from_bytes(bytes(foliage)) == foliage
+    assert bytes(modified) != bytes(foliage)
+    assert modified.get_hash() == foliage.get_hash()
+
+
+def test_shrincs_signature_size_limit() -> None:
+    legacy = make_foliage()
+    foliage = legacy.replace(
+        foliage_block_data=legacy.foliage_block_data.replace(version=uint8(1)),
+        foliage_block_data_signature=None,
+        foliage_block_data_signature2=b"s" * 5777,
+    )
+    assert foliage.foliage_block_data_signature2 == b"s" * 5777
+    fields = foliage.to_json_dict()
+    assert Foliage.from_json_dict(fields) == foliage
+
+    with pytest.raises(ValueError, match="sequence too large"):
+        foliage.replace(foliage_block_data_signature2=b"s" * 5778)
+    fields["foliage_block_data_signature2"] = "0x" + "73" * 5778
+    with pytest.raises(ValueError, match="sequence too large"):
+        Foliage.from_json_dict(fields)
+
+
+def test_legacy_foliage_json() -> None:
+    # Snapshot of the foliage dictionary before the version and SHRINCS fields were added.
+    zero_hash = "0x" + "00" * 32
+    identity_signature = "0x" + "c0" + "00" * 95
+    legacy = {
+        "prev_block_hash": zero_hash,
+        "reward_block_hash": zero_hash,
+        "foliage_block_data": {
+            "unfinished_reward_block_hash": zero_hash,
+            "pool_target": {"puzzle_hash": zero_hash, "max_height": 0},
+            "pool_signature": identity_signature,
+            "farmer_reward_puzzle_hash": zero_hash,
+            "extension_data": zero_hash,
+        },
+        "foliage_block_data_signature": identity_signature,
+        "foliage_transaction_block_hash": None,
+        "foliage_transaction_block_signature": None,
+    }
+    assert Foliage.from_json_dict(legacy) == make_foliage()
+
+    block = make_full_block_v0()
+    header = HeaderBlock(
+        block.finished_sub_slots,
+        block.reward_chain_block,
+        block.challenge_chain_sp_proof,
+        block.challenge_chain_ip_proof,
+        block.reward_chain_sp_proof,
+        block.reward_chain_ip_proof,
+        block.infused_challenge_chain_ip_proof,
+        block.foliage,
+        block.foliage_transaction_block,
+        b"",
+        block.transactions_info,
+    )
+    for obj in (block, header):
+        assert (
+            type(obj).from_json_dict({**obj.to_json_dict(), "foliage": legacy}) == obj
+        )
+
+    fields = make_foliage().foliage_block_data.to_json_dict()
+    with pytest.raises(TypeError):
+        FoliageBlockData.from_json_dict({**fields, "version": None})
+    del fields["pool_target"]
+    with pytest.raises(KeyError):
+        FoliageBlockData.from_json_dict(fields)
 
 
 def make_full_block_v0(
