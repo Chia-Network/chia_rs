@@ -123,7 +123,7 @@ bench = false
 
 [workspace.dependencies]
 chia_py_streamable_macro = { path = "./crates/chia_py_streamable_macro", version = "0.56.0" }
-chia_streamable_macro = { path = "./crates/chia_streamable_macro", version = "0.56.0" }
+chia_streamable_macro = { path = "./crates/chia_streamable_macro", version = "0.56.2" }
 chia-bls = { path = "./crates/chia-bls", version = "0.56.0" }
 chia-client = { path = "./crates/chia-client", version = "0.56.0" }
 chia-consensus = { path = "./crates/chia-consensus", version = "0.56.0" }

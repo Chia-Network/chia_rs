@@ -93,6 +93,7 @@ jobs:
               # EXAMPLE_ as an example and to appease actionlint
               EXAMPLE_LSAN_OPTIONS: detect_leaks=0
           - name: chia-bls
+          - name: chia-shrincs
           - name: clvm-utils
           - name: chia-protocol
           - name: chia-puzzle-types

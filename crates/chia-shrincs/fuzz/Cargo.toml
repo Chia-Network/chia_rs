@@ -1,0 +1,23 @@
+[package]
+name = "chia-shrincs-fuzz"
+version.workspace = true
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chia-shrincs = { workspace = true }
+hex-literal = { workspace = true }
+libfuzzer-sys = { workspace = true }
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
