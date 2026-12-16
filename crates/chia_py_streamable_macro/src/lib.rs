@@ -487,7 +487,8 @@ pub fn py_streamable_macro(input: proc_macro::TokenStream) -> proc_macro::TokenS
     py_protocol.into()
 }
 
-#[proc_macro_derive(PyJsonDict, attributes(py_uppercase))]
+/// Mark a named field with `#[py_json_default]` to use its Rust default when the key is absent.
+#[proc_macro_derive(PyJsonDict, attributes(py_uppercase, py_json_default))]
 pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let found_crate = crate_name("chia-traits").expect("chia-traits is present in `Cargo.toml`");
 
@@ -539,13 +540,27 @@ pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenSt
     match fields {
         syn::Fields::Named(FieldsNamed { named, .. }) => {
             let mut fnames = Vec::<Ident>::new();
-            let mut ftypes = Vec::<syn::Type>::new();
             for f in &named {
                 fnames.push(f.ident.as_ref().unwrap().clone());
-                ftypes.push(f.ty.clone());
             }
 
             let fnames_maybe_upper = maybe_upper_fields(py_uppercase, fnames.clone());
+
+            let field_decoders = named.iter().zip(&fnames_maybe_upper).map(|(field, name)| {
+                let ty = &field.ty;
+                let decode = quote!(<#ty as #crate_name::from_json_dict::FromJsonDict>::from_json_dict);
+                if field.attrs.iter().any(|attr| attr.path().is_ident("py_json_default")) {
+                    quote! {
+                        match o.get_item(stringify!(#name)) {
+                            Ok(value) => #decode(&value)?,
+                            Err(err) if err.is_instance_of::<pyo3::exceptions::PyKeyError>(o.py()) => <#ty as ::core::default::Default>::default(),
+                            Err(err) => return Err(err),
+                        }
+                    }
+                } else {
+                    quote!(#decode(&o.get_item(stringify!(#name))?)?)
+                }
+            });
 
             py_protocol.extend( quote! {
 
@@ -562,18 +577,24 @@ pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenSt
                     fn from_json_dict(o: &pyo3::Bound<pyo3::PyAny>) -> pyo3::PyResult<Self> {
                         use pyo3::prelude::PyAnyMethods;
                         Ok(Self{
-                            #(#fnames: <#ftypes as #crate_name::from_json_dict::FromJsonDict>::from_json_dict(&o.get_item(stringify!(#fnames_maybe_upper))?)?,)*
+                            #(#fnames: #field_decoders,)*
                         })
                     }
                 }
             });
         }
         syn::Fields::Unnamed(FieldsUnnamed { unnamed, .. }) if unnamed.len() == 1 => {
-            let ftype: syn::Type = unnamed
-                .first()
-                .expect("match arm if requires 1 item")
-                .ty
-                .clone();
+            let field = unnamed.first().expect("match arm if requires 1 item");
+            if let Some(attr) = field
+                .attrs
+                .iter()
+                .find(|a| a.path().is_ident("py_json_default"))
+            {
+                return syn::Error::new_spanned(attr, "#[py_json_default] requires a named field")
+                    .into_compile_error()
+                    .into();
+            }
+            let ftype = &field.ty;
 
             py_protocol.extend( quote! {
 
