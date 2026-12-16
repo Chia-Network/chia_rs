@@ -11,8 +11,20 @@ use syn::{
     parse_macro_input,
 };
 
-/// Use `no_arbitrary` to supply a manual `Arbitrary` implementation when the
-/// fields must satisfy joint constraints. Flags can be combined with commas.
+/// Derives `Streamable` for a struct, makes its fields public, and adds a `new`
+/// constructor. The following flags can be combined with commas.
+///
+/// - `message` implements `ChiaProtocolMessage` using the struct name as the
+///   message type and skips the serde derives inside `chia-protocol`.
+/// - `no_streamable` skips the `Streamable` derive.
+///
+/// The remaining flags only take effect inside `chia-protocol`.
+///
+/// - `subclass` allows Python subclasses when `py-bindings` is enabled.
+/// - `no_serde` skips the `Serialize` and `Deserialize` derives for `serde`.
+/// - `no_json` skips the `PyJsonDict` derive for `py-bindings`.
+/// - `no_arbitrary` skips the `Arbitrary` derive for `arbitrary`, allowing a
+///   manual implementation when fields must satisfy joint constraints.
 #[proc_macro_attribute]
 pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
     let found_crate =
@@ -27,12 +39,27 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     let flags = parse_macro_input!(attr with Punctuated::<Ident, syn::Token![,]>::parse_terminated);
-    let has_flag = |name: &str| flags.iter().any(|flag| flag == name);
-    let is_message = has_flag("message");
-    let is_subclass = has_flag("subclass");
-    let no_serde = has_flag("no_serde");
-    let no_json = has_flag("no_json");
-    let no_streamable = has_flag("no_streamable");
+    let mut is_message = false;
+    let mut is_subclass = false;
+    let mut no_serde = false;
+    let mut no_json = false;
+    let mut no_streamable = false;
+    let mut no_arbitrary = false;
+    for flag in flags {
+        match flag.to_string().as_str() {
+            "message" => is_message = true,
+            "subclass" => is_subclass = true,
+            "no_serde" => no_serde = true,
+            "no_json" => no_json = true,
+            "no_streamable" => no_streamable = true,
+            "no_arbitrary" => no_arbitrary = true,
+            _ => {
+                return syn::Error::new_spanned(flag, "unknown streamable option")
+                    .into_compile_error()
+                    .into();
+            }
+        }
+    }
 
     let mut input: DeriveInput = parse_macro_input!(item);
     let name = input.ident.clone();
@@ -133,7 +160,7 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         };
 
-        let arbitrary = if has_flag("no_arbitrary") {
+        let arbitrary = if no_arbitrary {
             TokenStream2::default()
         } else {
             quote!(#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))])
