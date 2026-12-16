@@ -413,6 +413,7 @@ impl<const N: usize> Deref for BytesImpl<N> {
     }
 }
 
+pub type Bytes16 = BytesImpl<16>;
 pub type Bytes32 = BytesImpl<32>;
 pub type Bytes48 = BytesImpl<48>;
 pub type Bytes96 = BytesImpl<96>;
@@ -444,17 +445,7 @@ impl<'py, const N: usize> IntoPyObject<'py> for BytesImpl<N> {
 #[cfg(feature = "py-bindings")]
 impl<const N: usize> ChiaToPython for BytesImpl<N> {
     fn to_python<'a>(&self, py: Python<'a>) -> PyResult<Bound<'a, PyAny>> {
-        if N == 32 {
-            let bytes_module = PyModule::import(py, "chia_rs.sized_bytes")?;
-            let ty = bytes_module.getattr("bytes32")?;
-            ty.call1((self.0.into_pyobject(py)?,))
-        } else if N == 48 {
-            let bytes_module = PyModule::import(py, "chia_rs.sized_bytes")?;
-            let ty = bytes_module.getattr("bytes48")?;
-            ty.call1((self.0.into_pyobject(py)?,))
-        } else {
-            Ok(PyBytes::new(py, &self.0).into_any())
-        }
+        chia_traits::sized_bytes_to_python(py, &self.0)
     }
 }
 

@@ -12,6 +12,11 @@ class bytes8(SizedBytes):
     zeros: bytes8
 
 
+class bytes16(SizedBytes):
+    _size = 16
+    zeros: bytes16
+
+
 class bytes32(SizedBytes):
     _size = 32
     zeros: bytes32

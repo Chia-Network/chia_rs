@@ -16,8 +16,8 @@ and do not reuse leaves across formats.
 Use one or two layers of the [balanced XMSS tree](https://github.com/BlockstreamResearch/shrincs/blob/7643d9530c568f8671b21b9502e51bd9722b2e8d/src/xmss.cpp)
 with height eight per layer. Use stateful WOTS+C leaves and `SF_TREE` for parents.
 This replaces the variable-depth UXMSS tree. Each layer contributes one index byte. Omit the
-stateless sibling and use the XMSS root directly as PK.root. There is no
-fallback or mode byte. This profile is experimental, unaudited and wire
+stateless sibling and use the XMSS root directly as PK.root. This
+stateful-only profile is experimental, unaudited and wire
 incompatible with full SHRINCS.
 
 ## Running the reference
@@ -26,16 +26,35 @@ Run `cargo test --release` here to check all 256 leaves and the reference vector
 The Rust library accepts raw message bytes.
 
 ```rust
-use plot_signer::{Leaf, Levels, Signer, verify};
+use chia_shrincs::{Leaf, Levels, Signature, Signer, verify};
+use chia_traits::Streamable;
 
 let signer = Signer::generate();
 let one = signer.public_key(Levels::One);
 let short = signer.sign(Leaf::One(42), b"abc").unwrap();
-assert!(verify(&one, b"abc", &short));
+let wire = short.to_bytes().unwrap();
+let decoded = Signature::from_bytes(&wire).unwrap();
+assert!(verify(&one, b"abc", &decoded));
 
 let two = signer.public_key(Levels::Two);
 let long = signer.sign(Leaf::Two(0x1234), b"abc").unwrap();
 assert!(verify(&two, b"abc", &long));
+```
+
+In Rust, `signer.seed()` borrows the private seed. Save those 16 bytes and pass
+the saved array to `Signer::from_seed` to restore the signer.
+In Python, `ShrincsSigner.generate()` creates a signer. Its `seed` property
+returns a `chia_rs.sized_bytes.bytes16` that you can pass to `ShrincsSigner(seed)`
+to restore it. Keep the seed private and persist the used leaf indices alongside it.
+Reserve each index once per seed and depth before signing.
+
+```python
+from chia_rs import ShrincsSigner
+
+signer = ShrincsSigner.generate()
+key = signer.public_key(levels=2)
+signature = signer.sign(levels=2, index=0x1234, message=b"abc")
+assert signature.verify(key, b"abc")
 ```
 
 ## Encoding
@@ -45,14 +64,24 @@ unsigned, big-endian and one byte unless specified. The public key is a
 16-byte public seed P followed by the 16-byte top root. Choose the depth
 when registering the public key. The same private seed gives distinct
 public keys at different depths. Verification infers depth solely from
-signature length and rejects every other length.
+raw signature length and rejects every other length.
 
-| Levels | Signatures per key |  Index | Proofs in wire order | Total bytes |
-| -----: | -----------------: | -----: | -------------------- | ----------: |
-|      1 |                256 |  uint8 | message              |         387 |
-|      2 |             65,536 | uint16 | message, lower root  |         774 |
+| Levels | Signatures per key |  Index | Proofs in wire order | Raw bytes |
+| -----: | -----------------: | -----: | -------------------- | --------: |
+|      1 |                256 |  uint8 | message              |       387 |
+|      2 |             65,536 | uint16 | message, lower root  |       774 |
 
-The signature starts with the entire big-endian index. Each subsequent
+`Signature` wraps the raw bytes. Its Streamable encoding starts with a single
+version byte, followed immediately by the raw payload. Version `0x01` carries
+387 bytes (388 total), and version `0x02` carries 774 bytes (775 total).
+Use `Signature::try_from(vec)` for a raw payload and `Signature::from_bytes`
+for a Streamable encoding.
+
+The `py-bindings` feature exposes `chia_rs.ShrincsSignature` in the Python
+wheel. Construct it with `ShrincsSignature(raw_payload)`, serialize with
+`bytes(signature)`, and deserialize with `ShrincsSignature.from_bytes(wire)`.
+
+The raw signature starts with the entire big-endian index. Each subsequent
 386-byte proof uses these relative offsets.
 
 | Offset | Bytes | Contents                              |

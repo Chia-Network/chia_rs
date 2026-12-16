@@ -7,8 +7,16 @@
 //! including across restarts. Retransmit the saved signature for retries.
 //! Neither signing nor verification tracks used indices.
 
+use chia_traits::{Error, Streamable, read_bytes};
 use sha2::{Digest, Sha256};
+use std::io::Cursor;
+use std::ops::Deref;
 use std::sync::OnceLock;
+
+#[cfg(feature = "py-bindings")]
+mod python;
+#[cfg(feature = "serde")]
+mod signature_serde;
 
 const HEIGHT: usize = 8;
 const LEAVES: usize = 1 << HEIGHT;
@@ -25,6 +33,105 @@ pub type PublicKey = [u8; 2 * N];
 const PROOF: usize = 2 + (CHAINS + HEIGHT) * N;
 pub const ONE_BYTES: usize = 1 + PROOF;
 pub const TWO_BYTES: usize = 2 + 2 * PROOF;
+
+/// Raw signature payload. Its Streamable encoding prefixes the payload with
+/// the number of tree levels (1 or 2).
+#[cfg_attr(
+    feature = "py-bindings",
+    pyo3::pyclass(name = "ShrincsSignature", from_py_object),
+    derive(chia_py_streamable_macro::PyStreamable)
+)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Signature(Vec<u8>);
+
+#[cfg(feature = "arbitrary")]
+impl<'a> arbitrary::Arbitrary<'a> for Signature {
+    fn arbitrary(input: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let len = if input.arbitrary()? {
+            TWO_BYTES
+        } else {
+            ONE_BYTES
+        };
+        Ok(Self(input.bytes(len)?.to_vec()))
+    }
+}
+
+impl TryFrom<Vec<u8>> for Signature {
+    type Error = Error;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Error> {
+        Self::check_size(bytes.len())?;
+        Ok(Self(bytes))
+    }
+}
+
+impl Signature {
+    #[cfg(any(feature = "serde", feature = "py-bindings"))]
+    fn from_hex(text: &str) -> Result<Self, Error> {
+        let text = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))
+            .unwrap_or(text);
+        if text.len() > (1 + TWO_BYTES) * 2 {
+            return Err(Error::InputTooLarge);
+        }
+        let wire = hex::decode(text).map_err(|_| Error::Custom("invalid hex".into()))?;
+        Self::from_bytes(&wire)
+    }
+
+    fn check_size(len: usize) -> Result<(), Error> {
+        match len {
+            ONE_BYTES | TWO_BYTES => Ok(()),
+            _ => Err(Error::Custom(format!(
+                "invalid SHRINCS signature length {len}"
+            ))),
+        }
+    }
+
+    fn version(&self) -> u8 {
+        match self.len() {
+            ONE_BYTES => 1,
+            TWO_BYTES => 2,
+            _ => unreachable!("invalid signature length"),
+        }
+    }
+}
+
+impl Deref for Signature {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for Signature {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Streamable for Signature {
+    fn update_digest(&self, digest: &mut chia_sha2::Sha256) {
+        digest.update([self.version()]);
+        digest.update(self.as_ref());
+    }
+
+    fn stream(&self, out: &mut Vec<u8>) -> chia_traits::Result<()> {
+        out.push(self.version());
+        out.extend_from_slice(self);
+        Ok(())
+    }
+
+    fn parse<const TRUSTED: bool>(input: &mut Cursor<&[u8]>) -> chia_traits::Result<Self> {
+        let len = match u8::parse::<TRUSTED>(input)? {
+            1 => ONE_BYTES,
+            2 => TWO_BYTES,
+            _ => return Err(Error::InvalidEnum),
+        };
+        Ok(Self(read_bytes(input, len)?.to_vec()))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Levels {
@@ -118,6 +225,7 @@ impl Hashes {
 }
 
 /// Both depths use independent public seeds and disjoint one-time keys.
+#[cfg_attr(feature = "py-bindings", pyo3::pyclass(frozen, name = "ShrincsSigner"))]
 pub struct Signer {
     seed: PrivateKey,
     one: OnceLock<Tree>,
@@ -135,6 +243,12 @@ impl Signer {
             one: OnceLock::new(),
             two: OnceLock::new(),
         }
+    }
+
+    /// The private seed for restoring this signer with [`Self::from_seed`].
+    /// Keep it secret and persist the leaf allocations for each depth alongside it.
+    pub fn seed(&self) -> &PrivateKey {
+        &self.seed
     }
 
     fn top(&self, levels: Levels) -> &Tree {
@@ -163,17 +277,17 @@ impl Signer {
     }
 
     /// Reserve each leaf once per depth and private seed. Reuse is not detected.
-    pub fn sign(&self, leaf: Leaf, message: &[u8]) -> Result<Vec<u8>, SignError> {
+    pub fn sign(&self, leaf: Leaf, message: &[u8]) -> Result<Signature, SignError> {
         self.sign_from(leaf, message, rand::random())
     }
 
-    fn sign_from(&self, leaf: Leaf, message: &[u8], start: u16) -> Result<Vec<u8>, SignError> {
+    fn sign_from(&self, leaf: Leaf, message: &[u8], start: u16) -> Result<Signature, SignError> {
         match leaf {
             Leaf::One(index) => {
                 let top = self.top(Levels::One);
                 let mut sig = vec![index];
                 sig.extend(top.proof(&self.seed, index, top.root(), message, start)?);
-                Ok(sig)
+                Ok(Signature(sig))
             }
             Leaf::Two(index) => {
                 let [high, low] = index.to_be_bytes();
@@ -187,7 +301,7 @@ impl Signer {
                 // Each upper leaf certifies exactly one lower root. Always
                 // reproduce the same proof, even across process restarts.
                 sig.extend(top.proof(&self.seed, high, top.root(), lower.root(), 0)?);
-                Ok(sig)
+                Ok(Signature(sig))
             }
         }
     }
@@ -310,6 +424,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signature_wire_format() {
+        for (tag, len) in [(1, ONE_BYTES), (2, TWO_BYTES)] {
+            let sig = Signature::try_from(vec![0xab; len]).unwrap();
+            let mut wire = vec![0xab; len + 1];
+            wire[0] = tag;
+            assert_eq!(sig.to_bytes().unwrap(), wire);
+            assert_eq!(sig.hash()[..], Sha256::digest(&wire)[..]);
+            assert_eq!(Signature::from_bytes(&wire).unwrap(), sig);
+            assert_eq!(Signature::from_bytes_unchecked(&wire).unwrap(), sig);
+            assert_eq!(Signature::from_bytes(&wire[..len]), Err(Error::EndOfBuffer));
+
+            wire.push(0xfe);
+            assert_eq!(Signature::from_bytes(&wire), Err(Error::InputTooLarge));
+            let mut cursor = Cursor::new(wire.as_slice());
+            assert_eq!(Signature::parse::<false>(&mut cursor).unwrap(), sig);
+            assert_eq!(u8::parse::<false>(&mut cursor).unwrap(), 0xfe);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_signature_lengths_and_versions() {
+        for len in [
+            0,
+            ONE_BYTES - 1,
+            ONE_BYTES + 1,
+            TWO_BYTES - 1,
+            TWO_BYTES + 1,
+        ] {
+            assert!(Signature::try_from(vec![0; len]).is_err());
+        }
+        assert_eq!(Signature::from_bytes(&[]), Err(Error::EndOfBuffer));
+        for tag in [0, 3, 255] {
+            assert_eq!(Signature::from_bytes(&[tag]), Err(Error::InvalidEnum));
+            assert_eq!(
+                Signature::from_bytes_unchecked(&[tag]),
+                Err(Error::InvalidEnum)
+            );
+        }
+    }
+
+    #[test]
     fn reference_vectors_and_all_indices_out_of_order() {
         let signer = Signer::from_seed(std::array::from_fn(|i| i as u8));
         let key = signer.public_key(Levels::One);
@@ -364,23 +519,23 @@ mod tests {
             &signer.sign(Leaf::One(0x34), b"abc").unwrap()
         ));
         for offset in [0, 1, 2, 4, 260, 388, 390, 646, 773] {
-            let mut changed = sig.clone();
+            let mut changed = sig.to_vec();
             changed[offset] ^= 1;
             assert!(!verify(&key, b"abc", &changed));
         }
         for len in [387, 388, 772, 773, 775] {
-            let mut changed = sig.clone();
+            let mut changed = sig.to_vec();
             changed.resize(len, 0);
             assert!(!verify(&key, b"abc", &changed));
         }
 
-        let other = Signer::from_seed(seed)
+        let other = Signer::from_seed(*signer.seed())
             .sign(Leaf::Two(0x12ff), b"different")
             .unwrap();
         assert!(verify(&key, b"different", &other));
         assert_eq!(&sig[388..], &other[388..]);
         for index in [0, 255, 256, u16::MAX] {
-            let mut proof = signer.sign(Leaf::Two(index), b"abc").unwrap();
+            let mut proof = signer.sign(Leaf::Two(index), b"abc").unwrap().to_vec();
             assert_eq!(proof[..2], index.to_be_bytes());
             assert!(verify(&key, b"abc", &proof));
             proof[388..].copy_from_slice(&sig[388..]);
@@ -401,7 +556,7 @@ mod tests {
             assert!(!verify(&changed, b"", &sig));
         }
         for offset in [0, 1, 2, 3, 259, 386] {
-            let mut changed = sig.clone();
+            let mut changed = sig.to_vec();
             changed[offset] ^= 1;
             assert!(!verify(&key, b"", &changed));
         }

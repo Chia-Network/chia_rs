@@ -4,6 +4,7 @@ from chia_rs import (
     Coin,
     G1Element,
     G2Element,
+    ShrincsSignature,
     Program,
     AugSchemeMPL,
     ProofOfSpace,
@@ -13,6 +14,7 @@ from chia_rs.sized_ints import uint64, uint8, uint16
 from chia_rs.sized_bytes import bytes32
 import pytest
 import copy
+import hashlib
 import random
 
 rng = random.Random(1337)
@@ -23,6 +25,29 @@ coin = bytes32(b"bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc")
 parent = bytes32(b"edededededededededededededededed")
 ph = bytes32(b"abababababababababababababababab")
 ph2 = bytes32(b"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd")
+
+
+@pytest.mark.parametrize(("tag", "size"), [(1, 387), (2, 774)])
+def test_shrincs_signature(tag: int, size: int) -> None:
+    payload = b"\xab" * size
+    wire = bytes([tag]) + payload
+    sig = ShrincsSignature(payload)
+    assert bytes(sig) == wire
+    assert sig.get_hash() == hashlib.sha256(wire).digest()
+    assert sig.to_json_dict() == "0x" + wire.hex()
+    assert ShrincsSignature.from_json_dict(sig.to_json_dict()) == sig
+    assert ShrincsSignature.from_json_dict(wire) == sig
+    assert ShrincsSignature.from_bytes(wire) == sig
+    assert ShrincsSignature.parse_rust(wire + b"\xff") == (sig, len(wire))
+    with pytest.raises(ValueError):
+        ShrincsSignature(payload[:-1])
+    for invalid in [wire[:-1], wire + b"\x00", b"\x03" + payload]:
+        with pytest.raises(ValueError):
+            ShrincsSignature.from_bytes(invalid)
+        with pytest.raises(ValueError):
+            ShrincsSignature.from_bytes_unchecked(invalid)
+        with pytest.raises(ValueError):
+            ShrincsSignature.from_json_dict(invalid.hex())
 
 
 def test_hash_spend() -> None:

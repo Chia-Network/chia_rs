@@ -19,7 +19,7 @@ def transform_type(m: str) -> str:
     n, t = m.split(":")
     if "list[" in t:
         t = t.replace("list[", "Sequence[")
-    elif "bytes32" == t.strip():
+    elif t.strip() in {"bytes16", "bytes32"}:
         t = " bytes"
     elif t.strip() in enums:
         t = " int"
@@ -33,6 +33,7 @@ def print_class(
     extra: Optional[list[str]] = None,
     martial_for_json_hint: Optional[str] = None,
     unmartial_from_json_hint: Optional[str] = None,
+    constructor_args: Optional[list[str]] = None,
 ):
     def add_indent(x: str):
         return "\n    " + x
@@ -43,7 +44,10 @@ def print_class(
     if unmartial_from_json_hint is None:
         unmartial_from_json_hint = martial_for_json_hint
 
-    init_args = "".join([(",\n        " + transform_type(x)) for x in members])
+    init_args = "".join(
+        ",\n        " + transform_type(x)
+        for x in (members if constructor_args is None else constructor_args)
+    )
 
     all_replace_parameters = []
     for m in members:
@@ -99,6 +103,7 @@ class {name}:{"".join(map(add_indent, members))}
 
 
 primitives = {
+    "Bytes16": "bytes16",
     "Bytes32": "bytes32",
     "Bytes100": "bytes100",
     "Bytes": "bytes",
@@ -319,7 +324,7 @@ with open(output_file, "w") as file:
 #
 
 from typing import Optional, Sequence, Union, Any, ClassVar, final
-from .sized_bytes import bytes32, bytes100
+from .sized_bytes import bytes16, bytes32, bytes100
 from .sized_ints import uint8, uint16, uint32, uint64, uint128, int8, int16, int32, int64
 from typing_extensions import Self, disjoint_base
 
@@ -618,6 +623,26 @@ def quality_string_from_proof(plot_id: bytes32, size: int, plot_strength: int, p
             "def __add__(self, other: G2Element) -> G2Element: ...",
             "def __iadd__(self, other: G2Element) -> G2Element: ...",
         ],
+        martial_for_json_hint="str",
+        unmartial_from_json_hint="Union[str, bytes]",
+    )
+    file.write("""
+@final
+class ShrincsSigner:
+    def __new__(cls, seed: bytes16) -> Self: ...
+    @staticmethod
+    def generate() -> ShrincsSigner: ...
+    @property
+    def seed(self) -> bytes16: ...
+    def public_key(self, levels: int) -> bytes32: ...
+    def sign(self, levels: int, index: int, message: bytes) -> ShrincsSignature: ...
+""")
+    print_class(
+        file,
+        "ShrincsSignature",
+        [],
+        ["def verify(self, public_key: bytes, message: bytes) -> bool: ..."],
+        constructor_args=["payload: bytes"],
         martial_for_json_hint="str",
         unmartial_from_json_hint="Union[str, bytes]",
     )

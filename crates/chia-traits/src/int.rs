@@ -6,6 +6,20 @@ pub trait ChiaToPython {
     fn to_python<'a>(&self, py: Python<'a>) -> PyResult<Bound<'a, PyAny>>;
 }
 
+pub fn sized_bytes_to_python<'py, const N: usize>(
+    py: Python<'py>,
+    bytes: &[u8; N],
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = PyBytes::new(py, bytes);
+    let name = match N {
+        16 => "bytes16",
+        32 => "bytes32",
+        48 => "bytes48",
+        _ => return Ok(value.into_any()),
+    };
+    PyModule::import(py, "chia_rs.sized_bytes")?.call_method1(name, (value,))
+}
+
 macro_rules! primitive_int {
     ($t:ty, $name:expr) => {
         impl ChiaToPython for $t {

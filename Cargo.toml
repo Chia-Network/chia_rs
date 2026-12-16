@@ -16,7 +16,7 @@ repository = "https://github.com/Chia-Network/chia_rs"
 members = ["crates/*", "crates/*/fuzz", "wasm", "wheel"]
 
 [workspace.package]
-version = "0.56.1"
+version = "0.56.2"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }
@@ -59,6 +59,7 @@ collapsible_if = "allow"
 [dependencies]
 chia-bls = { workspace = true, optional = true }
 chia-secp = { workspace = true, optional = true }
+chia-shrincs = { workspace = true, optional = true }
 chia-client = { workspace = true, optional = true }
 chia-consensus = { workspace = true, optional = true }
 chia-datalayer = { workspace = true, optional = true }
@@ -81,6 +82,7 @@ ignored = ["clvmr"]
 default = [
     "bls",
     "secp",
+    "shrincs",
     "client",
     "consensus",
     "datalayer",
@@ -97,13 +99,14 @@ default = [
 
 bls = ["dep:chia-bls", "clvm-traits/chia-bls"]
 secp = ["dep:chia-secp", "clvm-traits/chia-secp"]
+shrincs = ["dep:chia-shrincs"]
 client = ["dep:chia-client"]
 consensus = ["dep:chia-consensus"]
 datalayer = ["dep:chia-datalayer"]
 protocol = ["dep:chia-protocol"]
 pos2 = ["protocol", "chia-protocol/pos2"]
 ssl = ["dep:chia-ssl"]
-serde = ["dep:chia-serde", "chia-protocol/serde", "chia-bls/serde"]
+serde = ["dep:chia-serde", "chia-protocol/serde", "chia-bls/serde", "chia-shrincs?/serde"]
 traits = ["dep:chia-traits"]
 puzzle-types = ["dep:chia-puzzle-types"]
 sha2 = ["dep:chia-sha2"]
@@ -128,8 +131,9 @@ chia-datalayer = { path = "./crates/chia-datalayer", version = "0.56.0" }
 chia-datalayer-macro = { path = "./crates/chia-datalayer/macro", version = "0.56.0" }
 chia-protocol = { path = "./crates/chia-protocol", version = "0.56.0" }
 chia-secp = { path = "./crates/chia-secp", version = "0.56.0" }
+chia-shrincs = { path = "./crates/chia-shrincs", version = "0.56.1" }
 chia-ssl = { path = "./crates/chia-ssl", version = "0.56.0" }
-chia-traits = { path = "./crates/chia-traits", version = "0.56.0" }
+chia-traits = { path = "./crates/chia-traits", version = "0.56.2" }
 chia-puzzle-types = { path = "./crates/chia-puzzle-types", version = "0.56.0" }
 chia-sha2 = { path = "./crates/chia-sha2", version = "0.56.0" }
 chia-serde = { path = "./crates/chia-serde", version = "0.56.0" }

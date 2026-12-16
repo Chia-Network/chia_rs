@@ -9,8 +9,21 @@ repository = "https://github.com/Chia-Network/chia_rs"
 [lints]
 workspace = true
 
+[features]
+arbitrary = ["dep:arbitrary"]
+serde = ["dep:serde", "dep:chia-serde", "dep:hex"]
+py-bindings = ["dep:pyo3", "dep:chia_py_streamable_macro", "dep:hex", "chia-traits/py-bindings"]
+
 [dependencies]
+arbitrary = { workspace = true, optional = true }
+chia-serde = { workspace = true, optional = true }
+chia-sha2 = { workspace = true }
+chia-traits = { workspace = true }
+chia_py_streamable_macro = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+pyo3 = { workspace = true, optional = true, features = ["multiple-pymethods"] }
 rand = { workspace = true }
+serde = { workspace = true, optional = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]

@@ -1186,6 +1186,9 @@ pub fn chia_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AugSchemeMPL>()?;
     m.add_class::<BlsCache>()?;
 
+    m.add_class::<chia_shrincs::Signature>()?;
+    m.add_class::<chia_shrincs::Signer>()?;
+
     add_datalayer_submodule(py, m)?;
 
     Ok(())

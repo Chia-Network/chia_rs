@@ -592,7 +592,11 @@ dependencies = [
 name = "chia-shrincs"
 version = "0.56.1"
 dependencies = [
+ "chia-sha2 0.56.1",
+ "chia-traits 0.56.1",
+ "chia_py_streamable_macro",
  "hex",
+ "pyo3",
  "rand 0.9.4",
  "sha2 0.10.9",
 ]
@@ -675,6 +679,7 @@ dependencies = [
  "chia-pos2",
  "chia-protocol",
  "chia-sha2 0.56.1",
+ "chia-shrincs",
  "chia-ssl",
  "chia-traits 0.56.1",
  "clvm-utils",
@@ -780,7 +785,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "clvm-derive"
-version = "0.56.1"
+version = "0.56.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -805,9 +810,9 @@ dependencies = [
 
 [[package]]
 name = "clvm-traits"
-version = "0.56.1"
+version = "0.56.2"
 dependencies = [
- "chia-bls 0.56.1",
+ "chia-bls 0.56.2",
  "chia-secp",
  "clvm-derive",
  "clvmr",
@@ -821,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "clvm-traits-fuzz"
-version = "0.56.1"
+version = "0.56.2"
 dependencies = [
  "clvm-traits",
  "clvmr",
@@ -831,9 +836,9 @@ dependencies = [
 
 [[package]]
 name = "clvm-utils"
-version = "0.56.1"
+version = "0.56.2"
 dependencies = [
- "chia-sha2 0.56.1",
+ "chia-sha2 0.56.2",
  "clvm-traits",
  "clvmr",
  "hex",
@@ -843,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "clvm-utils-fuzz"
-version = "0.56.1"
+version = "0.56.2"
 dependencies = [
  "clvm-fuzzing",
  "clvm-traits",
