@@ -4,12 +4,27 @@ use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use quote::quote;
+use syn::punctuated::Punctuated;
 use syn::token::Pub;
 use syn::{
     Data, DeriveInput, Expr, Fields, FieldsNamed, FieldsUnnamed, Index, Lit, Type, Visibility,
     parse_macro_input,
 };
 
+/// Derives `Streamable` for a struct, makes its fields public, and adds a `new`
+/// constructor. The following flags can be combined with commas.
+///
+/// - `message` implements `ChiaProtocolMessage` using the struct name as the
+///   message type and skips the serde derives inside `chia-protocol`.
+/// - `no_streamable` skips the `Streamable` derive.
+///
+/// The remaining flags only take effect inside `chia-protocol`.
+///
+/// - `subclass` allows Python subclasses when `py-bindings` is enabled.
+/// - `no_serde` skips the `Serialize` and `Deserialize` derives for `serde`.
+/// - `no_json` skips the `PyJsonDict` derive for `py-bindings`.
+/// - `no_arbitrary` skips the `Arbitrary` derive for `arbitrary`, allowing a
+///   manual implementation when fields must satisfy joint constraints.
 #[proc_macro_attribute]
 pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
     let found_crate =
@@ -23,11 +38,28 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    let is_message = &attr.to_string() == "message";
-    let is_subclass = &attr.to_string() == "subclass";
-    let no_serde = &attr.to_string() == "no_serde";
-    let no_json = &attr.to_string() == "no_json";
-    let no_streamable = &attr.to_string() == "no_streamable";
+    let flags = parse_macro_input!(attr with Punctuated::<Ident, syn::Token![,]>::parse_terminated);
+    let mut is_message = false;
+    let mut is_subclass = false;
+    let mut no_serde = false;
+    let mut no_json = false;
+    let mut no_streamable = false;
+    let mut no_arbitrary = false;
+    for flag in flags {
+        match flag.to_string().as_str() {
+            "message" => is_message = true,
+            "subclass" => is_subclass = true,
+            "no_serde" => no_serde = true,
+            "no_json" => no_json = true,
+            "no_streamable" => no_streamable = true,
+            "no_arbitrary" => no_arbitrary = true,
+            _ => {
+                return syn::Error::new_spanned(flag, "unknown streamable option")
+                    .into_compile_error()
+                    .into();
+            }
+        }
+    }
 
     let mut input: DeriveInput = parse_macro_input!(item);
     let name = input.ident.clone();
@@ -128,6 +160,12 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         };
 
+        let arbitrary = if no_arbitrary {
+            TokenStream2::default()
+        } else {
+            quote!(#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))])
+        };
+
         quote! {
             #[cfg_attr(
                 feature = "py-bindings", pyo3::pyclass(from_py_object, #class_attrs), derive(
@@ -137,7 +175,7 @@ pub fn streamable(attr: TokenStream, item: TokenStream) -> TokenStream {
             )]
             #json_dict
             #main_derives
-            #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+            #arbitrary
             #serde
         }
     } else {
