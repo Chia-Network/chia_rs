@@ -91,18 +91,3 @@ def test_proof_of_space() -> None:
     buffer = bytes(pos)
     with pytest.raises(ValueError, match="Invalid ProofOfSpace"):
         pos2, consumed = ProofOfSpace.parse_rust(buffer)
-
-    pos = ProofOfSpace(
-        challenge,
-        G1Element(),
-        None,
-        G1Element(),
-        uint8(2),  # invalid version
-        uint16(1),
-        uint8(2),
-        uint8(3),
-        uint8(4),
-        bytes.fromhex("80"),
-    )
-    with pytest.raises(ValueError, match="Invalid ProofOfSpace"):
-        buffer = bytes(pos)

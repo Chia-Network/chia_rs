@@ -104,6 +104,7 @@ primitives = {
     "Bytes": "bytes",
     "String": "str",
     "u8": "uint8",
+    "ProtocolVersion": "uint8",
     "u16": "uint16",
     "u32": "uint32",
     "u64": "uint64",

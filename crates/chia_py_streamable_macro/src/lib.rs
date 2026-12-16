@@ -91,7 +91,7 @@ pub fn py_streamable_macro(input: proc_macro::TokenStream) -> proc_macro::TokenS
                     type Output = pyo3::Bound<'py, Self::Target>;
                     type Error = std::convert::Infallible;
 
-                    fn into_pyobject(self, py: pyo3::Python<'py>) -> Result<Self::Output, Self::Error> {
+                    fn into_pyobject(self, py: pyo3::Python<'py>) -> ::core::result::Result<Self::Output, Self::Error> {
                         Ok(pyo3::IntoPyObject::into_pyobject(self as u8, py)?
                             .clone()
                             .into_any())

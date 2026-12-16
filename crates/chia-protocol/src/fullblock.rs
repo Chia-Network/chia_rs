@@ -1,3 +1,4 @@
+use crate::ProtocolVersion;
 use chia_sha2::Sha256;
 use chia_streamable_macro::streamable;
 
@@ -44,7 +45,7 @@ pub struct FullBlock {
     // 1 = raw bytes format (length-prefixed bytes, ref_list omitted)
     #[cfg_attr(feature = "py-bindings", py_json_default)]
     #[cfg_attr(feature = "serde", serde(default))]
-    version: u8,
+    version: ProtocolVersion,
 }
 
 impl Streamable for FullBlock {
@@ -60,11 +61,12 @@ impl Streamable for FullBlock {
         self.foliage_transaction_block.update_digest(digest);
         self.transactions_info.update_digest(digest);
 
-        if self.version == 0 {
-            self.transactions_generator.update_digest(digest);
-            self.transactions_generator_ref_list.update_digest(digest);
-        } else if self.version == 1 {
-            match &self.transactions_generator_buffer {
+        match self.version {
+            ProtocolVersion::V0 => {
+                self.transactions_generator.update_digest(digest);
+                self.transactions_generator_ref_list.update_digest(digest);
+            }
+            ProtocolVersion::V1 => match &self.transactions_generator_buffer {
                 None => {
                     0b10_u8.update_digest(digest);
                 }
@@ -72,9 +74,7 @@ impl Streamable for FullBlock {
                     0b11_u8.update_digest(digest);
                     buf.update_digest(digest);
                 }
-            }
-        } else {
-            panic!("version field must be 0 or 1, but it's {}", self.version);
+            },
         }
     }
 
@@ -90,11 +90,12 @@ impl Streamable for FullBlock {
         self.foliage_transaction_block.stream(out)?;
         self.transactions_info.stream(out)?;
 
-        if self.version == 0 {
-            self.transactions_generator.stream(out)?;
-            self.transactions_generator_ref_list.stream(out)?;
-        } else if self.version == 1 {
-            match &self.transactions_generator_buffer {
+        match self.version {
+            ProtocolVersion::V0 => {
+                self.transactions_generator.stream(out)?;
+                self.transactions_generator_ref_list.stream(out)?;
+            }
+            ProtocolVersion::V1 => match &self.transactions_generator_buffer {
                 None => {
                     0b10_u8.stream(out)?;
                 }
@@ -102,9 +103,7 @@ impl Streamable for FullBlock {
                     0b11_u8.stream(out)?;
                     buf.stream(out)?;
                 }
-            }
-        } else {
-            return Err(Error::InvalidFullBlock);
+            },
         }
         Ok(())
     }
@@ -125,59 +124,61 @@ impl Streamable for FullBlock {
             <Option<Box<TransactionsInfo>> as Streamable>::parse::<TRUSTED>(input)?;
 
         let prefix = <u8 as Streamable>::parse::<TRUSTED>(input)?;
-        let version = prefix >> 1;
+        let version =
+            ProtocolVersion::try_from(prefix >> 1).map_err(|_| Error::InvalidFullBlock)?;
         let has_generator = (prefix & 1) != 0;
 
-        if version == 0 {
-            let transactions_generator = if has_generator {
-                Some(<Program as Streamable>::parse::<TRUSTED>(input)?)
-            } else {
-                None
-            };
-            let transactions_generator_ref_list =
-                <Vec<u32> as Streamable>::parse::<TRUSTED>(input)?;
+        match version {
+            ProtocolVersion::V0 => {
+                let transactions_generator = if has_generator {
+                    Some(<Program as Streamable>::parse::<TRUSTED>(input)?)
+                } else {
+                    None
+                };
+                let transactions_generator_ref_list =
+                    <Vec<u32> as Streamable>::parse::<TRUSTED>(input)?;
 
-            Ok(FullBlock {
-                finished_sub_slots,
-                reward_chain_block,
-                challenge_chain_sp_proof,
-                challenge_chain_ip_proof,
-                reward_chain_sp_proof,
-                reward_chain_ip_proof,
-                infused_challenge_chain_ip_proof,
-                foliage,
-                foliage_transaction_block,
-                transactions_info,
-                transactions_generator,
-                transactions_generator_ref_list,
-                transactions_generator_buffer: None,
-                version,
-            })
-        } else if version == 1 {
-            let transactions_generator_buffer = if has_generator {
-                Some(<Bytes as Streamable>::parse::<TRUSTED>(input)?)
-            } else {
-                None
-            };
+                Ok(FullBlock {
+                    finished_sub_slots,
+                    reward_chain_block,
+                    challenge_chain_sp_proof,
+                    challenge_chain_ip_proof,
+                    reward_chain_sp_proof,
+                    reward_chain_ip_proof,
+                    infused_challenge_chain_ip_proof,
+                    foliage,
+                    foliage_transaction_block,
+                    transactions_info,
+                    transactions_generator,
+                    transactions_generator_ref_list,
+                    transactions_generator_buffer: None,
+                    version,
+                })
+            }
+            ProtocolVersion::V1 => {
+                let transactions_generator_buffer = if has_generator {
+                    Some(<Bytes as Streamable>::parse::<TRUSTED>(input)?)
+                } else {
+                    None
+                };
 
-            Ok(FullBlock {
-                finished_sub_slots,
-                reward_chain_block,
-                challenge_chain_sp_proof,
-                challenge_chain_ip_proof,
-                reward_chain_sp_proof,
-                reward_chain_ip_proof,
-                infused_challenge_chain_ip_proof,
-                foliage,
-                foliage_transaction_block,
-                transactions_info,
-                transactions_generator: None,
-                transactions_generator_ref_list: vec![],
-                transactions_generator_buffer,
-                version,
-            })
-        } else {
-            Err(Error::InvalidFullBlock)
+                Ok(FullBlock {
+                    finished_sub_slots,
+                    reward_chain_block,
+                    challenge_chain_sp_proof,
+                    challenge_chain_ip_proof,
+                    reward_chain_sp_proof,
+                    reward_chain_ip_proof,
+                    infused_challenge_chain_ip_proof,
+                    foliage,
+                    foliage_transaction_block,
+                    transactions_info,
+                    transactions_generator: None,
+                    transactions_generator_ref_list: vec![],
+                    transactions_generator_buffer,
+                    version,
+                })
+            }
         }
     }
 }
@@ -316,7 +317,7 @@ mod tests {
             Some(Box::new(G1Element::default())),
             None,
             G1Element::default(),
-            0,
+            ProtocolVersion::V0,
             0,
             0,
             0,
@@ -379,7 +380,7 @@ mod tests {
             generator,
             ref_list,
             None,
-            0,
+            ProtocolVersion::V0,
         )
     }
 
@@ -398,7 +399,7 @@ mod tests {
             None,
             vec![],
             buffer.map(Bytes::from),
-            1,
+            ProtocolVersion::V1,
         )
     }
 
@@ -420,7 +421,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = FullBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 0);
+        assert_eq!(block2.version, ProtocolVersion::V0);
         assert!(block2.transactions_generator.is_none());
         assert!(block2.transactions_generator_ref_list.is_empty());
         assert!(block2.transactions_generator_buffer.is_none());
@@ -434,7 +435,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = FullBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 0);
+        assert_eq!(block2.version, ProtocolVersion::V0);
         assert_eq!(
             block2.transactions_generator.as_ref().unwrap().as_ref(),
             generator.as_ref()
@@ -450,7 +451,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = FullBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 1);
+        assert_eq!(block2.version, ProtocolVersion::V1);
         assert!(block2.transactions_generator.is_none());
         assert!(block2.transactions_generator_ref_list.is_empty());
         assert!(block2.transactions_generator_buffer.is_none());
@@ -464,7 +465,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = FullBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 1);
+        assert_eq!(block2.version, ProtocolVersion::V1);
         assert!(block2.transactions_generator.is_none());
         assert!(block2.transactions_generator_ref_list.is_empty());
         assert_eq!(

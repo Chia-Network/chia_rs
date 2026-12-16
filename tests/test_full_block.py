@@ -175,6 +175,26 @@ def test_missing_json_versions_default_to_v0() -> None:
             type(obj).from_json_dict({**fields, "version": None})
 
 
+@pytest.mark.parametrize("version", [uint8(2), uint8(255)])
+def test_reject_unknown_protocol_version(version: uint8) -> None:
+    block = make_full_block_v0()
+    proof = block.reward_chain_block.proof_of_space
+    for obj in (block, as_unfinished(block), proof):
+        fields = obj.to_json_dict()
+        constructor_args = {key: getattr(obj, key) for key in fields}
+        with pytest.raises(ValueError):
+            type(obj)(**{**constructor_args, "version": version})
+        with pytest.raises(ValueError):
+            obj.replace(version=version)
+        with pytest.raises(ValueError):
+            type(obj).from_json_dict({**fields, "version": version})
+
+    fields = block.to_json_dict()
+    fields["reward_chain_block"]["proof_of_space"]["version"] = version
+    with pytest.raises(ValueError):
+        FullBlock.from_json_dict(fields)
+
+
 def test_v0_no_generator_roundtrip() -> None:
     block = make_full_block_v0()
     buf = bytes(block)

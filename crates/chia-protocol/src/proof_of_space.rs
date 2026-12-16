@@ -1,3 +1,4 @@
+use crate::ProtocolVersion;
 use crate::bytes::{Bytes, Bytes32};
 use chia_bls::G1Element;
 use chia_sha2::Sha256;
@@ -24,7 +25,7 @@ pub struct ProofOfSpace {
     // is set or not
     #[cfg_attr(feature = "py-bindings", py_json_default)]
     #[cfg_attr(feature = "serde", serde(default))]
-    version: u8,
+    version: ProtocolVersion,
 
     // These are set for v2 proofs and all zero for v1 proofs
     #[cfg_attr(feature = "py-bindings", py_json_default)]
@@ -143,25 +144,26 @@ pub fn compute_plot_id_v2(
 
 impl ProofOfSpace {
     pub fn compute_plot_id(&self) -> Bytes32 {
-        if self.version == 0 {
-            // v1 proofs
-            compute_plot_id_v1(
-                &self.plot_public_key,
-                self.pool_public_key.as_deref(),
-                self.pool_contract_puzzle_hash.as_ref(),
-            )
-        } else if self.version == 1 {
-            // v2 proofs
-            compute_plot_id_v2(
-                self.strength,
-                &self.plot_public_key,
-                self.pool_public_key.as_deref(),
-                self.pool_contract_puzzle_hash.as_ref(),
-                self.plot_index,
-                self.meta_group,
-            )
-        } else {
-            panic!("unknown proof version: {}", self.version);
+        match self.version {
+            ProtocolVersion::V0 => {
+                // v1 proofs
+                compute_plot_id_v1(
+                    &self.plot_public_key,
+                    self.pool_public_key.as_deref(),
+                    self.pool_contract_puzzle_hash.as_ref(),
+                )
+            }
+            ProtocolVersion::V1 => {
+                // v2 proofs
+                compute_plot_id_v2(
+                    self.strength,
+                    &self.plot_public_key,
+                    self.pool_public_key.as_deref(),
+                    self.pool_contract_puzzle_hash.as_ref(),
+                    self.plot_index,
+                    self.meta_group,
+                )
+            }
         }
     }
 
@@ -169,7 +171,7 @@ impl ProofOfSpace {
     /// returns None if this is a v1 proof or if the proof is invalid.
     #[cfg(feature = "pos2")]
     pub fn quality_string(&self) -> Option<Bytes32> {
-        if self.version != 1 {
+        if self.version != ProtocolVersion::V1 {
             return None;
         }
 
@@ -193,21 +195,18 @@ impl ProofOfSpace {
     #[pyo3(name = "param")]
     fn py_param(&self) -> PyPlotParam {
         match self.version {
-            0 => PyPlotParam {
+            ProtocolVersion::V0 => PyPlotParam {
                 size_v1: Some(self.size),
                 strength_v2: None,
                 plot_index: 0,
                 meta_group: 0,
             },
-            1 => PyPlotParam {
+            ProtocolVersion::V1 => PyPlotParam {
                 size_v1: None,
                 strength_v2: Some(self.strength),
                 plot_index: self.plot_index,
                 meta_group: self.meta_group,
             },
-            _ => {
-                panic!("invalid proof-of-space version {}", self.version);
-            }
         }
     }
 
@@ -237,34 +236,35 @@ impl Streamable for ProofOfSpace {
         self.challenge.update_digest(digest);
         self.pool_public_key.update_digest(digest);
 
-        if self.version == 0 {
-            self.pool_contract_puzzle_hash.update_digest(digest);
-            self.plot_public_key.update_digest(digest);
-            self.size.update_digest(digest);
-            self.proof.update_digest(digest);
-        } else if self.version == 1 {
-            if let Some(pool_contract) = self.pool_contract_puzzle_hash {
-                0b11_u8.update_digest(digest);
-                pool_contract.update_digest(digest);
-            } else {
-                0b10_u8.update_digest(digest);
+        match self.version {
+            ProtocolVersion::V0 => {
+                self.pool_contract_puzzle_hash.update_digest(digest);
+                self.plot_public_key.update_digest(digest);
+                self.size.update_digest(digest);
+                self.proof.update_digest(digest);
             }
+            ProtocolVersion::V1 => {
+                if let Some(pool_contract) = self.pool_contract_puzzle_hash {
+                    0b11_u8.update_digest(digest);
+                    pool_contract.update_digest(digest);
+                } else {
+                    0b10_u8.update_digest(digest);
+                }
 
-            self.plot_public_key.update_digest(digest);
-            self.plot_index.update_digest(digest);
-            self.meta_group.update_digest(digest);
-            self.strength.update_digest(digest);
+                self.plot_public_key.update_digest(digest);
+                self.plot_index.update_digest(digest);
+                self.meta_group.update_digest(digest);
+                self.strength.update_digest(digest);
 
-            // for v2 proofs, we don't hash the full proof directly. The full
-            // proof is the witness to this quality string commitment.
-            #[cfg(feature = "pos2")]
-            self.quality_string()
-                .expect("internal error. Can't compute hash of invalid ProofOfSpace")
-                .update_digest(digest);
-            #[cfg(not(feature = "pos2"))]
-            panic!("hashing a v2 ProofOfSpace requires the \"pos2\" feature");
-        } else {
-            panic!("version field must be 0 or 1, but it's {}", self.version);
+                // for v2 proofs, we don't hash the full proof directly. The full
+                // proof is the witness to this quality string commitment.
+                #[cfg(feature = "pos2")]
+                self.quality_string()
+                    .expect("internal error. Can't compute hash of invalid ProofOfSpace")
+                    .update_digest(digest);
+                #[cfg(not(feature = "pos2"))]
+                panic!("hashing a v2 ProofOfSpace requires the \"pos2\" feature");
+            }
         }
     }
 
@@ -272,24 +272,25 @@ impl Streamable for ProofOfSpace {
         self.challenge.stream(out)?;
         self.pool_public_key.stream(out)?;
 
-        if self.version == 0 {
-            self.pool_contract_puzzle_hash.stream(out)?;
-            self.plot_public_key.stream(out)?;
-            self.size.stream(out)?;
-        } else if self.version == 1 {
-            if let Some(pool_contract) = self.pool_contract_puzzle_hash {
-                0b11_u8.stream(out)?;
-                pool_contract.stream(out)?;
-            } else {
-                0b10_u8.stream(out)?;
+        match self.version {
+            ProtocolVersion::V0 => {
+                self.pool_contract_puzzle_hash.stream(out)?;
+                self.plot_public_key.stream(out)?;
+                self.size.stream(out)?;
             }
+            ProtocolVersion::V1 => {
+                if let Some(pool_contract) = self.pool_contract_puzzle_hash {
+                    0b11_u8.stream(out)?;
+                    pool_contract.stream(out)?;
+                } else {
+                    0b10_u8.stream(out)?;
+                }
 
-            self.plot_public_key.stream(out)?;
-            self.plot_index.stream(out)?;
-            self.meta_group.stream(out)?;
-            self.strength.stream(out)?;
-        } else {
-            return Err(Error::InvalidPoS);
+                self.plot_public_key.stream(out)?;
+                self.plot_index.stream(out)?;
+                self.meta_group.stream(out)?;
+                self.strength.stream(out)?;
+            }
         }
 
         self.proof.stream(out)
@@ -300,7 +301,7 @@ impl Streamable for ProofOfSpace {
         let pool_public_key = <Option<Box<G1Element>> as Streamable>::parse::<TRUSTED>(input)?;
 
         let prefix = <u8 as Streamable>::parse::<TRUSTED>(input)?;
-        let version = prefix >> 1;
+        let version = ProtocolVersion::try_from(prefix >> 1).map_err(|_| Error::InvalidPoS)?;
         let pool_contract_puzzle_hash = if (prefix & 1) != 0 {
             Some(<Bytes32 as Streamable>::parse::<TRUSTED>(input)?)
         } else {
@@ -309,46 +310,47 @@ impl Streamable for ProofOfSpace {
 
         let plot_public_key = <G1Element as Streamable>::parse::<TRUSTED>(input)?;
 
-        if version == 0 {
-            let size = <u8 as Streamable>::parse::<TRUSTED>(input)?;
-            let proof = <Bytes as Streamable>::parse::<TRUSTED>(input)?;
+        match version {
+            ProtocolVersion::V0 => {
+                let size = <u8 as Streamable>::parse::<TRUSTED>(input)?;
+                let proof = <Bytes as Streamable>::parse::<TRUSTED>(input)?;
 
-            Ok(ProofOfSpace {
-                challenge,
-                pool_public_key,
-                pool_contract_puzzle_hash,
-                plot_public_key,
-                version,
-                plot_index: 0,
-                meta_group: 0,
-                strength: 0,
-                size,
-                proof,
-            })
-        } else if version == 1 {
-            let plot_index = <u16 as Streamable>::parse::<TRUSTED>(input)?;
-            let meta_group = <u8 as Streamable>::parse::<TRUSTED>(input)?;
-            let strength = <u8 as Streamable>::parse::<TRUSTED>(input)?;
-            let proof = <Bytes as Streamable>::parse::<TRUSTED>(input)?;
-
-            if pool_public_key.is_some() == pool_contract_puzzle_hash.is_some() {
-                return Err(Error::InvalidPoS);
+                Ok(ProofOfSpace {
+                    challenge,
+                    pool_public_key,
+                    pool_contract_puzzle_hash,
+                    plot_public_key,
+                    version,
+                    plot_index: 0,
+                    meta_group: 0,
+                    strength: 0,
+                    size,
+                    proof,
+                })
             }
+            ProtocolVersion::V1 => {
+                let plot_index = <u16 as Streamable>::parse::<TRUSTED>(input)?;
+                let meta_group = <u8 as Streamable>::parse::<TRUSTED>(input)?;
+                let strength = <u8 as Streamable>::parse::<TRUSTED>(input)?;
+                let proof = <Bytes as Streamable>::parse::<TRUSTED>(input)?;
 
-            Ok(ProofOfSpace {
-                challenge,
-                pool_public_key,
-                pool_contract_puzzle_hash,
-                plot_public_key,
-                version,
-                plot_index,
-                meta_group,
-                strength,
-                size: 0,
-                proof,
-            })
-        } else {
-            Err(Error::InvalidPoS)
+                if pool_public_key.is_some() == pool_contract_puzzle_hash.is_some() {
+                    return Err(Error::InvalidPoS);
+                }
+
+                Ok(ProofOfSpace {
+                    challenge,
+                    pool_public_key,
+                    pool_contract_puzzle_hash,
+                    plot_public_key,
+                    version,
+                    plot_index,
+                    meta_group,
+                    strength,
+                    size: 0,
+                    proof,
+                })
+            }
         }
     }
 }
@@ -380,7 +382,7 @@ mod tests {
             has_pool_pk.then(pool_pk).map(Box::new),
             has_contract.then(Bytes32::default),
             plot_pk(),
-            version,
+            version.try_into().unwrap(),
             0,
             0,
             0,
@@ -526,7 +528,7 @@ mod tests {
             pool_pk.map(Box::new),
             pool_contract,
             plot_pk,
-            1,
+            ProtocolVersion::V1,
             plot_index,
             meta_group,
             strength,
@@ -564,7 +566,7 @@ mod tests {
             .unwrap();
         let parsed = ProofOfSpace::parse::<false>(&mut Cursor::<&[u8]>::new(&buf)).unwrap();
 
-        assert_eq!(parsed.version, version);
+        assert_eq!(u8::from(parsed.version), version);
         assert_eq!(parsed.pool_public_key.is_some(), has_pool_pk);
         assert_eq!(parsed.pool_contract_puzzle_hash.is_some(), has_contract);
         assert_eq!(parsed.size, expected_size);
@@ -572,25 +574,14 @@ mod tests {
         assert_eq!(parsed.to_bytes().unwrap(), buf);
     }
 
-    // Inputs that must be rejected. The v2 (version 1) format requires exactly
-    // one of pool_public_key / pool_contract_puzzle_hash to be set, so both-set
-    // and neither-set are rejected at parse time. An unknown version (>= 2) is
-    // rejected at serialize time. The exact error code is unimportant, only
-    // that it fails.
     #[rstest]
-    #[case::v1_both_set(1, true, true)]
-    #[case::v1_neither_set(1, false, false)]
-    #[case::unknown_version(2, true, false)]
-    fn parse_rejects(#[case] version: u8, #[case] has_pool_pk: bool, #[case] has_contract: bool) {
-        let pos = make_pos(version, has_pool_pk, has_contract, 0);
-        match pos.to_bytes() {
-            Ok(buf) => {
-                let err = ProofOfSpace::parse::<false>(&mut Cursor::<&[u8]>::new(&buf))
-                    .expect_err("must fail to parse");
-                assert_eq!(err, Error::InvalidPoS);
-            }
-            Err(e) => assert_eq!(e, Error::InvalidPoS),
-        }
+    #[case::both_set(true, true)]
+    #[case::neither_set(false, false)]
+    fn v2_requires_one_pool_identifier(#[case] has_pool_pk: bool, #[case] has_contract: bool) {
+        let buf = make_pos(1, has_pool_pk, has_contract, 0)
+            .to_bytes()
+            .unwrap();
+        assert_eq!(ProofOfSpace::from_bytes(&buf), Err(Error::InvalidPoS));
     }
 
     // The version flag is packed into the pool_contract_puzzle_hash Option
