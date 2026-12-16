@@ -584,11 +584,17 @@ pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenSt
             });
         }
         syn::Fields::Unnamed(FieldsUnnamed { unnamed, .. }) if unnamed.len() == 1 => {
-            let ftype: syn::Type = unnamed
-                .first()
-                .expect("match arm if requires 1 item")
-                .ty
-                .clone();
+            let field = unnamed.first().expect("match arm if requires 1 item");
+            if let Some(attr) = field
+                .attrs
+                .iter()
+                .find(|a| a.path().is_ident("py_json_default"))
+            {
+                return syn::Error::new_spanned(attr, "#[py_json_default] requires a named field")
+                    .into_compile_error()
+                    .into();
+            }
+            let ftype = &field.ty;
 
             py_protocol.extend( quote! {
 
