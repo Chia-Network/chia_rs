@@ -499,6 +499,15 @@ mod tests {
     }
 
     #[test]
+    fn signing_counter_wraps_around() {
+        let signer = Signer::from_seed(std::array::from_fn(|i| i as u8));
+        let sig = signer.sign_from(Leaf::One(0), b"abc", u16::MAX).unwrap();
+        // For this seed, leaf, and message, the first valid counter after 0xffff is 0x02df.
+        assert_eq!(sig[1..3], [0x02, 0xdf]);
+        assert!(verify(&signer.public_key(Levels::One), b"abc", &sig));
+    }
+
+    #[test]
     fn two_levels_and_length_dispatch() {
         let seed = std::array::from_fn(|i| i as u8);
         let signer = Signer::from_seed(seed);
