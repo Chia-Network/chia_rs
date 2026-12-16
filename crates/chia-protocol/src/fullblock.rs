@@ -30,15 +30,19 @@ pub struct FullBlock {
     foliage: Foliage,                                   // # Reward chain foliage data
     foliage_transaction_block: Option<Box<FoliageTransactionBlock>>, // # Reward chain foliage data (tx block)
     transactions_info: Option<Box<TransactionsInfo>>, // Reward chain foliage data (tx block additional)
-    transactions_generator: Option<Program>,          // Program that generates transactions
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
+    transactions_generator: Option<Program>, // Program that generates transactions
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     transactions_generator_ref_list: Vec<u32>, // List of block heights of previous generators referenced in this block
 
     // Raw generator bytes, only used when version == 1. Mutually exclusive
     // with transactions_generator and transactions_generator_ref_list.
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     transactions_generator_buffer: Option<Bytes>,
 
     // 0 = legacy format (Program serialization + ref_list)
     // 1 = raw bytes format (length-prefixed bytes, ref_list omitted)
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     version: u8,
 }
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import struct
 from typing import Optional
 
+import pytest
+
 from chia_rs.sized_ints import uint8, uint16, uint32, uint64, uint128
 from chia_rs.sized_bytes import bytes32
 
@@ -116,6 +118,28 @@ def make_full_block_v1(
         generator_buffer,
         uint8(1),
     )
+
+
+@pytest.mark.parametrize(
+    ("block", "omitted"),
+    [
+        (
+            make_full_block_v0(Program.fromhex("80"), [uint32(42)]),
+            ("transactions_generator_buffer",),
+        ),
+        (
+            make_full_block_v1(b"\x80"),
+            ("transactions_generator", "transactions_generator_ref_list"),
+        ),
+    ],
+)
+def test_json_omitted_generator_fields(
+    block: FullBlock, omitted: tuple[str, ...]
+) -> None:
+    fields = block.to_json_dict()
+    for key in omitted:
+        del fields[key]
+    assert FullBlock.from_json_dict(fields) == block
 
 
 def test_v0_no_generator_roundtrip() -> None:

@@ -13,21 +13,28 @@ use std::io::Cursor;
 #[streamable(no_streamable)]
 pub struct ProofOfSpace {
     challenge: Bytes32,
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     pool_public_key: Option<Box<G1Element>>,
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     pool_contract_puzzle_hash: Option<Bytes32>,
     plot_public_key: G1Element,
 
     // this is 0 for v1 proof-of-space and 1 for v2. The version is encoded as
     // part of the 8 bits prefix, indicating whether pool_contract_puzzle_hash
     // is set or not
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     version: u8,
 
     // These are set for v2 proofs and all zero for v1 proofs
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     plot_index: u16,
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     meta_group: u8,
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     strength: u8,
 
     // this is set for v1 proofs, and zero for v2 proofs
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     size: u8,
 
     proof: Bytes,
