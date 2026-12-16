@@ -589,6 +589,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chia-shrincs"
+version = "0.56.1"
+dependencies = [
+ "hex",
+ "rand 0.9.4",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "chia-ssl"
 version = "0.56.1"
 dependencies = [

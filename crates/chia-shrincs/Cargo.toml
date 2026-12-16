@@ -1,0 +1,17 @@
+[package]
+name = "chia-shrincs"
+version.workspace = true
+edition = "2024"
+license = "Apache-2.0"
+description = "An experimental stateful SHRINCS plot signer for Chia"
+repository = "https://github.com/Chia-Network/chia_rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rand = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+hex = { workspace = true }
