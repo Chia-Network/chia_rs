@@ -45,6 +45,8 @@ pub struct RewardChainBlock {
 }
 
 impl Streamable for RewardChainBlock {
+    const MAY_HAVE_WITNESS: bool = ProofOfSpace::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.weight.update_digest(digest);
         self.height.update_digest(digest);

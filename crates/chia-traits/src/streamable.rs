@@ -27,6 +27,14 @@ fn test_read_bytes() {
 }
 
 pub trait Streamable {
+    /// Whether a value of this type can serialize witness data that is omitted
+    /// or replaced when hashing. Composite types inherit this from their fields.
+    ///
+    /// When false, a value's [`hash()`](Self::hash) equals the SHA-256 digest of
+    /// its serialized bytes. When true, this equality is not guaranteed because
+    /// the serialized bytes can include a witness.
+    const MAY_HAVE_WITNESS: bool = false;
+
     fn update_digest(&self, digest: &mut Sha256);
     fn stream(&self, out: &mut Vec<u8>) -> Result<()>;
     fn parse<const TRUSTED: bool>(input: &mut Cursor<&[u8]>) -> Result<Self>
@@ -104,6 +112,8 @@ streamable_primitive!(u128);
 streamable_primitive!(i128);
 
 impl<T: Streamable> Streamable for Vec<T> {
+    const MAY_HAVE_WITNESS: bool = T::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         (self.len() as u32).update_digest(digest);
         for e in self {
@@ -197,6 +207,8 @@ impl Streamable for () {
 }
 
 impl<T: Streamable> Streamable for Option<T> {
+    const MAY_HAVE_WITNESS: bool = T::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         match self {
             None => {
@@ -232,6 +244,8 @@ impl<T: Streamable> Streamable for Option<T> {
 }
 
 impl<T: Streamable> Streamable for Box<T> {
+    const MAY_HAVE_WITNESS: bool = T::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.as_ref().update_digest(digest);
     }
@@ -246,6 +260,8 @@ impl<T: Streamable> Streamable for Box<T> {
 }
 
 impl<T: Streamable, U: Streamable> Streamable for (T, U) {
+    const MAY_HAVE_WITNESS: bool = T::MAY_HAVE_WITNESS || U::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.0.update_digest(digest);
         self.1.update_digest(digest);
@@ -261,6 +277,9 @@ impl<T: Streamable, U: Streamable> Streamable for (T, U) {
 }
 
 impl<T: Streamable, U: Streamable, V: Streamable> Streamable for (T, U, V) {
+    const MAY_HAVE_WITNESS: bool =
+        T::MAY_HAVE_WITNESS || U::MAY_HAVE_WITNESS || V::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.0.update_digest(digest);
         self.1.update_digest(digest);
@@ -282,6 +301,9 @@ impl<T: Streamable, U: Streamable, V: Streamable> Streamable for (T, U, V) {
 }
 
 impl<T: Streamable, U: Streamable, V: Streamable, W: Streamable> Streamable for (T, U, V, W) {
+    const MAY_HAVE_WITNESS: bool =
+        T::MAY_HAVE_WITNESS || U::MAY_HAVE_WITNESS || V::MAY_HAVE_WITNESS || W::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.0.update_digest(digest);
         self.1.update_digest(digest);
@@ -309,6 +331,8 @@ impl<T, const N: usize> Streamable for [T; N]
 where
     T: Streamable + std::marker::Copy + Default,
 {
+    const MAY_HAVE_WITNESS: bool = N != 0 && T::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         for val in self {
             val.update_digest(digest);
@@ -811,4 +835,53 @@ fn test_stream_enum() {
     assert_eq!(stream::<TestEnum>(&TestEnum::A), &[0_u8]);
     assert_eq!(stream::<TestEnum>(&TestEnum::B), &[1_u8]);
     assert_eq!(stream::<TestEnum>(&TestEnum::C), &[255_u8]);
+}
+
+#[test]
+fn witness_fields_are_serialized_and_excluded_from_the_digest() {
+    #[derive(Debug, PartialEq, Streamable)]
+    #[witness]
+    struct Signature(u16);
+
+    #[derive(Debug, PartialEq, Streamable)]
+    struct Payload {
+        before: u8,
+        #[witness]
+        proof: Option<Vec<u8>>,
+        signature: Signature,
+        after: u8,
+    }
+
+    #[derive(Debug, PartialEq, Streamable)]
+    struct Envelope(Option<Box<Payload>>, #[witness] u8);
+
+    const {
+        assert!(Signature::MAY_HAVE_WITNESS);
+        assert!(Option::<Box<Payload>>::MAY_HAVE_WITNESS);
+        assert!(Envelope::MAY_HAVE_WITNESS);
+        assert!(!Vec::<u8>::MAY_HAVE_WITNESS);
+    }
+    assert_eq!(Signature(10).hash(), ().hash());
+
+    let envelope = |proof, sig, tag| {
+        Envelope(
+            Some(Box::new(Payload {
+                before: 1,
+                proof,
+                signature: Signature(sig),
+                after: 2,
+            })),
+            tag,
+        )
+    };
+    let first = envelope(Some(vec![3]), 0x0405, 6);
+    let bytes = first.to_bytes().unwrap();
+    assert_eq!(bytes, [1, 1, 1, 0, 0, 0, 1, 3, 4, 5, 2, 6]);
+    assert_eq!(Envelope::from_bytes(&bytes).unwrap(), first);
+    let expected_hash = [1_u8, 1, 2].hash(); // Some, before, after
+    assert_eq!(first.hash(), expected_hash);
+
+    let second = envelope(None, 0, 0);
+    assert_ne!(second.to_bytes().unwrap(), bytes);
+    assert_eq!(second.hash(), expected_hash);
 }

@@ -43,6 +43,8 @@ pub struct FullBlock {
 }
 
 impl Streamable for FullBlock {
+    const MAY_HAVE_WITNESS: bool = Foliage::MAY_HAVE_WITNESS || RewardChainBlock::MAY_HAVE_WITNESS;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.finished_sub_slots.update_digest(digest);
         self.reward_chain_block.update_digest(digest);

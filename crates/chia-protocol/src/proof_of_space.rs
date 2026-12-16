@@ -225,6 +225,8 @@ impl ProofOfSpace {
 // which fields are serialized. e.g. we no longer include size (k) of the plot
 // since v2 plots have a fixed size.
 impl Streamable for ProofOfSpace {
+    const MAY_HAVE_WITNESS: bool = true;
+
     fn update_digest(&self, digest: &mut Sha256) {
         self.challenge.update_digest(digest);
         self.pool_public_key.update_digest(digest);
