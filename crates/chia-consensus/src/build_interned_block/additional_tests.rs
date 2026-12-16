@@ -267,7 +267,8 @@ fn test_cost_accounting() {
 #[test]
 fn test_block_full_overflow() {
     let small_max = 100_000;
-    let mut builder = InternedBlockBuilder::new_with(TEST_CONSTANTS.cost_per_byte, small_max);
+    let mut builder =
+        InternedBlockBuilder::new_with(TEST_CONSTANTS.cost_per_byte, small_max, false);
 
     let coin_spend = make_test_coin_spend([1u8; 32], 1000);
     let bundle = SpendBundle::new(vec![coin_spend], Signature::default());
@@ -286,7 +287,7 @@ fn test_num_skipped() {
     // Room for MIN_COST_THRESHOLD, but individual bundles can still be rejected.
     let max = MIN_COST_THRESHOLD + WRAPPER_VBYTES * cost_per_byte + 20 + 1_000_000;
 
-    let mut builder = InternedBlockBuilder::new_with(cost_per_byte, max);
+    let mut builder = InternedBlockBuilder::new_with(cost_per_byte, max, false);
 
     let coin_spend = make_test_coin_spend([1u8; 32], 1000);
     let bundle = SpendBundle::new(vec![coin_spend], Signature::default());
@@ -572,4 +573,160 @@ fn test_shared_puzzle_bundle_fits_empty_block() {
     )
     .expect("run_block_generator2");
     assert_eq!(block_conds.cost, cost);
+}
+
+/// A bundle of one spend per parent byte, all with the puzzle
+/// `(f (q . (() . <payload>)))`, which returns nil. Returns the bundle and its
+/// execution + condition cost, as the mempool passes it to the builder.
+fn payload_bundle(payload_byte: u8, payload_len: usize, parents: &[u8]) -> (SpendBundle, u64) {
+    use chia_protocol::{Coin, Program};
+    use clvm_utils::tree_hash_from_bytes;
+    use clvmr::serde::node_to_bytes;
+
+    let mut a = Allocator::new();
+    let payload = a.new_atom(&vec![payload_byte; payload_len]).unwrap();
+    let quoted = a.new_pair(a.nil(), payload).unwrap();
+    let q = a.new_atom(&[1]).unwrap();
+    let quoted = a.new_pair(q, quoted).unwrap();
+    let args = a.new_pair(quoted, a.nil()).unwrap();
+    let f = a.new_atom(&[5]).unwrap();
+    let puzzle = a.new_pair(f, args).unwrap();
+    let puzzle = Program::from(node_to_bytes(&a, puzzle).unwrap());
+    let puzzle_hash = tree_hash_from_bytes(puzzle.as_ref()).unwrap().into();
+
+    let coin_spends = parents
+        .iter()
+        .map(|p| {
+            chia_protocol::CoinSpend::new(
+                Coin::new([*p; 32].into(), puzzle_hash, 1),
+                puzzle.clone(),
+                Program::from(vec![0x80]),
+            )
+        })
+        .collect();
+    let bundle = SpendBundle::new(coin_spends, Signature::default());
+
+    let mut a = Allocator::new();
+    let conds = run_spendbundle(
+        &mut a,
+        &bundle,
+        TEST_CONSTANTS.max_block_cost_clvm,
+        MEMPOOL_MODE | ConsensusFlags::INTERNED_SPEND_LIST,
+        &TEST_CONSTANTS,
+        None,
+    )
+    .expect("run_spendbundle")
+    .0;
+    (bundle, conds.execution_cost + conds.condition_cost)
+}
+
+/// cost() must equal the cost from a from-scratch intern of the whole generator.
+fn assert_exact(builder: &mut InternedBlockBuilder) {
+    let checkpoint = builder.allocator.checkpoint();
+    let root = builder
+        .allocator
+        .new_pair(builder.spend_list, NodePtr::NIL)
+        .unwrap();
+    let exact = interned_vbytes(&intern_tree(&builder.allocator, root).unwrap());
+    builder.allocator.restore_checkpoint(&checkpoint);
+    assert_eq!(
+        builder.cost(),
+        exact * TEST_CONSTANTS.cost_per_byte + builder.block_cost
+    );
+}
+
+fn assert_finalize_matches_consensus(builder: &mut InternedBlockBuilder) {
+    let expected = builder.cost();
+    let (generator, signature, cost) = builder.finalize().expect("finalize");
+    assert_eq!(expected, cost);
+    let (_, conds) = run_block_generator2::<&[u8], _>(
+        generator.as_slice(),
+        [],
+        TEST_CONSTANTS.max_block_cost_clvm,
+        MEMPOOL_MODE | ConsensusFlags::INTERNED_SPEND_LIST,
+        &signature,
+        None,
+        &TEST_CONSTANTS,
+    )
+    .expect("run_block_generator2");
+    assert_eq!(conds.cost, cost);
+}
+
+/// Many batches share one 100 kB puzzle. Each batch alone costs ~1.2G (11% of
+/// a block), so a per-batch estimate fits ~9 of them. The puzzle is charged
+/// once per block, so all 100 fit.
+#[test]
+fn test_shared_puzzle_across_batches() {
+    let mut builder = InternedBlockBuilder::new_incremental(&TEST_CONSTANTS);
+    for i in 0..100_u8 {
+        let (bundle, cost) = payload_bundle(0x42, 100_000, &[i]);
+        let (added, result) = builder
+            .add_spend_bundles([&bundle], cost)
+            .expect("add_spend_bundles");
+        assert!(added, "batch {i} rejected at cost {}", builder.cost());
+        assert!(result == BuildBlockResult::KeepGoing);
+        assert_exact(&mut builder);
+    }
+    assert!(builder.cost() < TEST_CONSTANTS.max_block_cost_clvm / 4);
+    assert_finalize_matches_consensus(&mut builder);
+}
+
+/// Fill a block to within one large bundle of the limit. A rejected bundle is
+/// rolled back from the interner: re-offering its puzzle is charged in full
+/// (and rejected again), while a bundle reusing a puzzle already in the block
+/// is charged only its new spend.
+#[test]
+fn test_near_limit_rollback() {
+    const LEN: usize = 300_000;
+    let mut builder = InternedBlockBuilder::new_incremental(&TEST_CONSTANTS);
+    for i in 0..3_u8 {
+        let (bundle, cost) = payload_bundle(i, LEN, &[i]);
+        let (added, _) = builder.add_spend_bundles([&bundle], cost).unwrap();
+        assert!(added);
+        assert_exact(&mut builder);
+    }
+    let full = builder.cost();
+
+    // a fourth distinct 300 kB puzzle doesn't fit
+    let (big, big_cost) = payload_bundle(3, LEN, &[3]);
+    let (added, _) = builder.add_spend_bundles([&big], big_cost).unwrap();
+    assert!(!added);
+    assert_eq!(builder.cost(), full);
+    assert_exact(&mut builder);
+
+    // the same puzzle, with a different coin, still doesn't fit
+    let (big2, big2_cost) = payload_bundle(3, LEN, &[4]);
+    let (added, _) = builder.add_spend_bundles([&big2], big2_cost).unwrap();
+    assert!(!added);
+    assert_exact(&mut builder);
+
+    // a 300 kB puzzle that's already in the block fits
+    let (dup, dup_cost) = payload_bundle(0, LEN, &[5]);
+    let (added, _) = builder.add_spend_bundles([&dup], dup_cost).unwrap();
+    assert!(added);
+    assert_exact(&mut builder);
+    assert!(builder.cost() - full < 1_000 * TEST_CONSTANTS.cost_per_byte + dup_cost);
+
+    assert_finalize_matches_consensus(&mut builder);
+}
+
+/// A batch that fails to parse, after a good spend, leaves the incremental
+/// builder unchanged.
+#[test]
+fn test_incremental_error_rollback() {
+    let mut builder = InternedBlockBuilder::new_incremental(&TEST_CONSTANTS);
+    let (first, first_cost) = payload_bundle(1, 100, &[0]);
+    assert!(builder.add_spend_bundles([&first], first_cost).unwrap().0);
+    let before = builder.cost();
+
+    let (good, cost) = payload_bundle(2, 100, &[1]);
+    let mut bad = good.clone();
+    bad.coin_spends[0].solution = vec![0xff].into();
+    assert!(builder.add_spend_bundles([&good, &bad], cost * 2).is_err());
+    assert_eq!(builder.cost(), before);
+    assert_exact(&mut builder);
+
+    assert!(builder.add_spend_bundles([&good], cost).unwrap().0);
+    assert_exact(&mut builder);
+    assert_finalize_matches_consensus(&mut builder);
 }

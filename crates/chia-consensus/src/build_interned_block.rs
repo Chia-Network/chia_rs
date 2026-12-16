@@ -6,7 +6,10 @@ use chia_bls::Signature;
 use chia_protocol::SpendBundle;
 use clvmr::allocator::{Allocator, NodePtr};
 use clvmr::serde::{intern_tree, node_from_bytes_backrefs, serialize_2026};
+use interner::Interner;
 use std::borrow::Borrow;
+
+mod interner;
 
 #[cfg(feature = "py-bindings")]
 use pyo3::prelude::*;
@@ -24,6 +27,9 @@ const MIN_COST_THRESHOLD: u64 = 6_000_000;
 
 /// Interned vbyte weight of the `((spend_list))` wrapper.
 const WRAPPER_VBYTES: u64 = 5;
+
+/// Interned vbyte weight of the nil atom.
+const NIL_VBYTES: u64 = 2;
 
 /// Returned from add_spend_bundle(), indicating whether more bundles can be
 /// added or not.
@@ -47,6 +53,11 @@ pub enum BuildBlockResult {
 /// running sum is an upper bound on the true interned cost of all spends
 /// combined. finalize() computes the exact cost.
 ///
+/// new_incremental() selects an alternative strategy: a hash-cons table of the
+/// spend list is kept across batches, so each batch is charged exactly the
+/// vbytes of its content new to the block, and cost() equals the cost
+/// finalize() returns.
+///
 /// finalize() always emits the generator in serde_2026 format (interned
 /// serialization, magic-prefixed). There is no classic-emission mode: this
 /// builder's cost accounting charges by interned vbytes, which is only
@@ -63,8 +74,12 @@ pub struct InternedBlockBuilder {
     // That's separated out into the byte_cost member.
     block_cost: u64,
 
-    // the byte cost, so for, of what's in the generator (upper-bound estimate)
+    // the byte cost, so for, of what's in the generator (upper-bound estimate,
+    // or exact with the incremental strategy)
     byte_cost: u64,
+
+    // hash-cons table of spend_list, present with the incremental strategy
+    interner: Option<Interner>,
 
     // the number of spend bundles we've failed to add. Once this grows too
     // large, we give up
@@ -84,7 +99,7 @@ fn result(num_skipped: u32) -> BuildBlockResult {
 }
 
 impl InternedBlockBuilder {
-    fn new_with(cost_per_byte: u64, max_block_cost: u64) -> Self {
+    fn new_with(cost_per_byte: u64, max_block_cost: u64, incremental: bool) -> Self {
         let a = Allocator::new();
         let spend_list = a.nil();
         Self {
@@ -93,6 +108,7 @@ impl InternedBlockBuilder {
             spend_list,
             block_cost: 0,
             byte_cost: 0,
+            interner: incremental.then(Interner::default),
             num_skipped: 0,
             cost_per_byte,
             max_block_cost,
@@ -106,7 +122,18 @@ impl InternedBlockBuilder {
         // Its format is as follows:
         // ( ( ( parent-id puzzle-reveal amount solution ) ... ) )
 
-        Self::new_with(constants.cost_per_byte, constants.max_block_cost_clvm)
+        Self::new_with(
+            constants.cost_per_byte,
+            constants.max_block_cost_clvm,
+            false,
+        )
+    }
+
+    /// Like new(), with exact incremental batch cost: content shared across
+    /// batches is charged once. Uses extra memory for a table kept for the
+    /// lifetime of the block.
+    pub fn new_incremental(constants: &ConsensusConstants) -> Self {
+        Self::new_with(constants.cost_per_byte, constants.max_block_cost_clvm, true)
     }
 
     /// Prepend a spend tuple, ( parent-id puzzle-reveal amount solution ),
@@ -166,19 +193,22 @@ impl InternedBlockBuilder {
 
         let a = &mut self.allocator;
 
-        // the batch's spends are also built into a nil-terminated list in a
-        // scratch allocator. Its interned vbytes is an upper bound on what the
-        // batch adds to the generator, and shares content across all spends
-        // in the batch, matching the mempool's per-bundle cost.
+        // by default, the batch's spends are also built into a nil-terminated
+        // list in a scratch allocator. Its interned vbytes is an upper bound on
+        // what the batch adds to the generator, and shares content across all
+        // spends in the batch, matching the mempool's per-bundle cost.
         let mut scratch = Allocator::new();
         let mut scratch_list = scratch.nil();
+        let incremental = self.interner.is_some();
         let mut spend_list = self.spend_list;
         let mut cumulative_signature = Signature::default();
         let checkpoint = a.checkpoint();
-        let appended = (|| -> Result<u64> {
+        let appended = (|| -> Result<()> {
             for bundle in bundles {
                 for spend in &bundle.borrow().coin_spends {
-                    scratch_list = Self::push_spend(&mut scratch, spend, scratch_list)?;
+                    if !incremental {
+                        scratch_list = Self::push_spend(&mut scratch, spend, scratch_list)?;
+                    }
                     spend_list = Self::push_spend(a, spend, spend_list)?;
                 }
                 cumulative_signature.aggregate(&bundle.borrow().aggregated_signature);
@@ -188,23 +218,41 @@ impl InternedBlockBuilder {
             let checkpoint_before_wrapper = a.checkpoint();
             a.new_pair(spend_list, NodePtr::NIL)?;
             a.restore_checkpoint(&checkpoint_before_wrapper);
-
-            Ok(interned_vbytes(&intern_tree(&scratch, scratch_list)?) * self.cost_per_byte)
+            Ok(())
         })();
-        let new_byte_cost = match appended {
-            Ok(new_byte_cost) => new_byte_cost,
+        // the byte cost of the whole spend list, including this batch
+        let new_total_byte_cost = appended.and_then(|()| {
+            if let Some(interner) = &mut self.interner {
+                // visits only the new spends; the old list is already known.
+                // The list's nil terminator is part of WRAPPER_VBYTES, so it's
+                // subtracted here
+                interner.add(a, spend_list);
+                Ok((interner.vbytes() - NIL_VBYTES) * self.cost_per_byte)
+            } else {
+                let batch = interned_vbytes(&intern_tree(&scratch, scratch_list)?);
+                Ok(self.byte_cost + batch * self.cost_per_byte)
+            }
+        });
+        let new_total_byte_cost = match new_total_byte_cost {
+            Ok(cost) => cost,
             Err(error) => {
                 a.restore_checkpoint(&checkpoint);
                 return Err(error);
             }
         };
 
-        let new_total_byte_cost = self.byte_cost + new_byte_cost;
         if new_total_byte_cost + wrapper_cost + self.block_cost + cost > self.max_block_cost {
-            // Undo the last add() call.
+            // Undo the last add() call. The table is rolled back first, while
+            // the nodes it refers to still exist.
+            if let Some(interner) = &mut self.interner {
+                interner.rollback(&self.allocator);
+            }
             self.allocator.restore_checkpoint(&checkpoint);
             self.num_skipped += 1;
             return Ok((false, result(self.num_skipped)));
+        }
+        if let Some(interner) = &mut self.interner {
+            interner.commit();
         }
         self.byte_cost = new_total_byte_cost;
         self.spend_list = spend_list;
@@ -246,8 +294,13 @@ impl InternedBlockBuilder {
 #[pymethods]
 impl InternedBlockBuilder {
     #[new]
-    pub fn py_new(constants: &ConsensusConstants) -> PyResult<Self> {
-        Ok(Self::new(constants))
+    #[pyo3(signature = (constants, incremental=false))]
+    pub fn py_new(constants: &ConsensusConstants, incremental: bool) -> PyResult<Self> {
+        Ok(if incremental {
+            Self::new_incremental(constants)
+        } else {
+            Self::new(constants)
+        })
     }
 
     /// the first bool indicates whether the bundles was added.
@@ -286,9 +339,10 @@ impl InternedBlockBuilder {
     pub fn py_finalize(&mut self) -> PyResult<(Vec<u8>, Signature, u64)> {
         let cost_per_byte = self.cost_per_byte;
         let max_block_cost = self.max_block_cost;
+        let incremental = self.interner.is_some();
         match self.finalize() {
             Ok(x) => {
-                *self = InternedBlockBuilder::new_with(cost_per_byte, max_block_cost);
+                *self = InternedBlockBuilder::new_with(cost_per_byte, max_block_cost, incremental);
                 Ok(x)
             }
             Err(err) => Err(err.into()),
