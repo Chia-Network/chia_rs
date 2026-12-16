@@ -40,6 +40,7 @@ pub struct UnfinishedBlock {
     // 0 = legacy format (Program serialization + ref_list)
     // 1 = raw bytes format (length-prefixed bytes, ref_list omitted)
     #[cfg_attr(feature = "py-bindings", py_json_default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     version: u8,
 }
 
@@ -297,6 +298,18 @@ mod tests {
             buffer.map(Bytes::from),
             1,
         )
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn missing_json_version_defaults_to_v0() {
+        let block = make_v0_block(Some(Program::from(vec![0x80])), vec![42]);
+        let mut fields = serde_json::to_value(&block).unwrap();
+        fields.as_object_mut().unwrap().remove("version");
+        assert_eq!(
+            serde_json::from_value::<UnfinishedBlock>(fields).unwrap(),
+            block
+        );
     }
 
     #[test]

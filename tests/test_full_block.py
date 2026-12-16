@@ -19,6 +19,7 @@ from chia_rs import (
     ProofOfSpace,
     Program,
     RewardChainBlock,
+    UnfinishedBlock,
     VDFInfo,
     VDFProof,
 )
@@ -120,6 +121,22 @@ def make_full_block_v1(
     )
 
 
+def as_unfinished(block: FullBlock) -> UnfinishedBlock:
+    return UnfinishedBlock(
+        block.finished_sub_slots,
+        block.reward_chain_block.get_unfinished(),
+        block.challenge_chain_sp_proof,
+        block.reward_chain_sp_proof,
+        block.foliage,
+        block.foliage_transaction_block,
+        block.transactions_info,
+        block.transactions_generator,
+        block.transactions_generator_ref_list,
+        block.transactions_generator_buffer,
+        block.version,
+    )
+
+
 @pytest.mark.parametrize(
     ("block", "omitted"),
     [
@@ -140,6 +157,22 @@ def test_json_omitted_generator_fields(
     for key in omitted:
         del fields[key]
     assert FullBlock.from_json_dict(fields) == block
+
+
+def test_missing_json_versions_default_to_v0() -> None:
+    block = make_full_block_v0()
+    for obj in (block, as_unfinished(block), block.reward_chain_block.proof_of_space):
+        fields = obj.to_json_dict()
+        del fields["version"]
+        proof = fields
+        if isinstance(obj, (FullBlock, UnfinishedBlock)):
+            proof = fields["reward_chain_block"]["proof_of_space"]
+            del proof["version"]
+        for key in ("plot_index", "meta_group", "strength"):
+            del proof[key]
+        assert type(obj).from_json_dict(fields) == obj
+        with pytest.raises(TypeError):
+            type(obj).from_json_dict({**fields, "version": None})
 
 
 def test_v0_no_generator_roundtrip() -> None:

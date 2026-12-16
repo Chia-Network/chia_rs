@@ -43,6 +43,7 @@ pub struct FullBlock {
     // 0 = legacy format (Program serialization + ref_list)
     // 1 = raw bytes format (length-prefixed bytes, ref_list omitted)
     #[cfg_attr(feature = "py-bindings", py_json_default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     version: u8,
 }
 
@@ -399,6 +400,18 @@ mod tests {
             buffer.map(Bytes::from),
             1,
         )
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn missing_json_versions_default_to_v0() {
+        let block = make_v0_block(None, vec![]);
+        let mut fields = serde_json::to_value(&block).unwrap();
+        for path in ["", "/reward_chain_block/proof_of_space"] {
+            let object = fields.pointer_mut(path).unwrap().as_object_mut().unwrap();
+            assert_eq!(object.remove("version"), Some(serde_json::json!(0)));
+        }
+        assert_eq!(serde_json::from_value::<FullBlock>(fields).unwrap(), block);
     }
 
     #[test]

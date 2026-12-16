@@ -23,6 +23,7 @@ pub struct ProofOfSpace {
     // part of the 8 bits prefix, indicating whether pool_contract_puzzle_hash
     // is set or not
     #[cfg_attr(feature = "py-bindings", py_json_default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     version: u8,
 
     // These are set for v2 proofs and all zero for v1 proofs
