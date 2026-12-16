@@ -24,7 +24,6 @@ hex = { workspace = true, optional = true }
 pyo3 = { workspace = true, optional = true, features = ["multiple-pymethods"] }
 rand = { workspace = true }
 serde = { workspace = true, optional = true }
-sha2 = { workspace = true }
 
 [dev-dependencies]
 hex = { workspace = true }

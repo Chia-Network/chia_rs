@@ -26,7 +26,7 @@ python-source = "python"
 ignored = ["chia-client", "chia-ssl"]
 
 [features]
-openssl = ["clvmr/openssl"]
+openssl = ["chia-sha2/openssl", "clvmr/openssl"]
 
 [dependencies]
 clvmr = { workspace = true }

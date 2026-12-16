@@ -7,8 +7,8 @@
 //! including across restarts. Retransmit the saved signature for retries.
 //! Neither signing nor verification tracks used indices.
 
+use chia_sha2::Sha256;
 use chia_traits::{Error, Streamable, read_bytes};
-use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use std::ops::Deref;
 use std::sync::OnceLock;
@@ -112,7 +112,7 @@ impl AsRef<[u8]> for Signature {
 }
 
 impl Streamable for Signature {
-    fn update_digest(&self, digest: &mut chia_sha2::Sha256) {
+    fn update_digest(&self, digest: &mut Sha256) {
         digest.update([self.version()]);
         digest.update(self.as_ref());
     }
@@ -163,12 +163,12 @@ struct Hashes {
 impl Hashes {
     fn new(public_seed: Node, layer: u32, tree: u32) -> Self {
         // Padded PK.seed, then the 32-bit layer and 96-bit tree address.
-        let prefix = Sha256::new()
-            .chain_update(public_seed)
-            .chain_update([0; 48])
-            .chain_update(layer.to_be_bytes())
-            .chain_update([0; 8])
-            .chain_update(tree.to_be_bytes());
+        let mut prefix = Sha256::new();
+        prefix.update(public_seed);
+        prefix.update([0; 48]);
+        prefix.update(layer.to_be_bytes());
+        prefix.update([0; 8]);
+        prefix.update(tree.to_be_bytes());
         Self {
             public_seed,
             prefix,
@@ -176,10 +176,8 @@ impl Hashes {
     }
 
     fn node(&self, address: [u32; 4], fields: &[&[u8]]) -> Node {
-        let mut hash = self
-            .prefix
-            .clone()
-            .chain_update(address.map(u32::to_be_bytes).as_flattened());
+        let mut hash = self.prefix.clone();
+        hash.update(address.map(u32::to_be_bytes).as_flattened());
         for field in fields {
             hash.update(field);
         }
@@ -257,13 +255,12 @@ impl Signer {
             Levels::Two => (&self.two, b"Plot Signer PK.seed 2", 1),
         };
         cache.get_or_init(|| {
-            let digest = Sha256::new()
-                .chain_update(label)
-                .chain_update(self.seed)
-                .finalize();
+            let mut hash = Sha256::new();
+            hash.update(label);
+            hash.update(self.seed);
             Tree::new(
                 &self.seed,
-                Hashes::new(digest[..N].try_into().unwrap(), layer, 0),
+                Hashes::new(hash.finalize()[..N].try_into().unwrap(), layer, 0),
             )
         })
     }
@@ -423,6 +420,12 @@ fn recover(hashes: &Hashes, index: u8, root: &Node, message: &[u8], proof: &[u8]
 mod tests {
     use super::*;
 
+    fn sha256(bytes: &[u8]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(bytes);
+        hash.finalize()
+    }
+
     #[test]
     fn signature_wire_format() {
         for (tag, len) in [(1, ONE_BYTES), (2, TWO_BYTES)] {
@@ -430,7 +433,7 @@ mod tests {
             let mut wire = vec![0xab; len + 1];
             wire[0] = tag;
             assert_eq!(sig.to_bytes().unwrap(), wire);
-            assert_eq!(sig.hash()[..], Sha256::digest(&wire)[..]);
+            assert_eq!(sig.hash(), sha256(&wire));
             assert_eq!(Signature::from_bytes(&wire).unwrap(), sig);
             assert_eq!(Signature::from_bytes_unchecked(&wire).unwrap(), sig);
             assert_eq!(Signature::from_bytes(&wire[..len]), Err(Error::EndOfBuffer));
@@ -483,12 +486,12 @@ mod tests {
             assert!(verify(&key, b"abc", &sig));
             if index == 0 {
                 assert_eq!(
-                    hex::encode(Sha256::digest(sig)),
+                    hex::encode(sha256(&sig)),
                     "439cf30fae730b485cd569d217b96b345b3a38087753e7817b92efad84410508"
                 );
             } else if index == 255 {
                 assert_eq!(
-                    hex::encode(Sha256::digest(sig)),
+                    hex::encode(sha256(&sig)),
                     "681844bc2b1527fedb62af0d97df97d64e041b431e1c13a1700e276e737a4009"
                 );
             }
@@ -507,7 +510,7 @@ mod tests {
         let sig = signer.sign_from(Leaf::Two(0x1234), b"abc", 899).unwrap();
         assert_eq!(sig.len(), 774);
         assert_eq!(
-            hex::encode(Sha256::digest(&sig)),
+            hex::encode(sha256(&sig)),
             "29c89c5076c728a3af91e5b2c211041e830d908ea0511ffefc2d30c1bd76379e"
         );
         assert!(verify(&key, b"abc", &sig));
