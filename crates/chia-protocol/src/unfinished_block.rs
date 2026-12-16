@@ -19,6 +19,7 @@ use std::io::Cursor;
 // bytes (like Bytes) instead of a self-describing CLVM Program, and
 // transactions_generator_ref_list is omitted entirely.
 #[streamable(no_streamable)]
+#[cfg_attr(feature = "py-bindings", py_json_validate)]
 pub struct UnfinishedBlock {
     // Full block, without the final VDFs
     finished_sub_slots: Vec<EndOfSubSlotBundle>, // If first sb
@@ -155,6 +156,16 @@ impl Streamable for UnfinishedBlock {
 }
 
 impl UnfinishedBlock {
+    #[cfg(feature = "py-bindings")]
+    fn validate(&self) -> Result<()> {
+        crate::fullblock::validate_generator_fields(
+            self.version,
+            self.transactions_generator.as_ref(),
+            &self.transactions_generator_ref_list,
+            self.transactions_generator_buffer.as_ref(),
+        )
+    }
+
     pub fn prev_header_hash(&self) -> Bytes32 {
         self.foliage.prev_block_hash
     }

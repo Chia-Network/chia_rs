@@ -20,6 +20,7 @@ use std::io::Cursor;
 // bytes (like Bytes) instead of a self-describing CLVM Program, and
 // transactions_generator_ref_list is omitted entirely.
 #[streamable(no_streamable)]
+#[cfg_attr(feature = "py-bindings", py_json_validate)]
 pub struct FullBlock {
     finished_sub_slots: Vec<EndOfSubSlotBundle>,
     reward_chain_block: RewardChainBlock,
@@ -183,7 +184,35 @@ impl Streamable for FullBlock {
     }
 }
 
+#[cfg(feature = "py-bindings")]
+pub(crate) fn validate_generator_fields(
+    version: ProtocolVersion,
+    generator: Option<&Program>,
+    ref_list: &[u32],
+    buffer: Option<&Bytes>,
+) -> Result<()> {
+    match version {
+        ProtocolVersion::V0 if buffer.is_some() => Err(Error::Custom(
+            "version 0 cannot include a transactions_generator_buffer".into(),
+        )),
+        ProtocolVersion::V1 if generator.is_some() || !ref_list.is_empty() => Err(Error::Custom(
+            "version 1 requires an empty transactions_generator_ref_list and no transactions_generator".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl FullBlock {
+    #[cfg(feature = "py-bindings")]
+    fn validate(&self) -> Result<()> {
+        validate_generator_fields(
+            self.version,
+            self.transactions_generator.as_ref(),
+            &self.transactions_generator_ref_list,
+            self.transactions_generator_buffer.as_ref(),
+        )
+    }
+
     pub fn prev_header_hash(&self) -> Bytes32 {
         self.foliage.prev_block_hash
     }

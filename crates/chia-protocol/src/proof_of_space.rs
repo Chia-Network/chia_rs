@@ -12,6 +12,7 @@ use std::io::Cursor;
 // pool_contract_puzzle_hash is used to indicate whether this is a v1 or v2
 // proof.
 #[streamable(no_streamable)]
+#[cfg_attr(feature = "py-bindings", py_json_validate)]
 pub struct ProofOfSpace {
     challenge: Bytes32,
     #[cfg_attr(feature = "py-bindings", py_json_default)]
@@ -143,6 +144,35 @@ pub fn compute_plot_id_v2(
 }
 
 impl ProofOfSpace {
+    #[cfg(feature = "py-bindings")]
+    fn validate(&self) -> Result<()> {
+        if self.pool_public_key.is_none() && self.pool_contract_puzzle_hash.is_none() {
+            return Err(Error::InvalidPoS);
+        }
+        match self.version {
+            ProtocolVersion::V0 => {
+                if self.plot_index != 0 || self.meta_group != 0 || self.strength != 0 {
+                    return Err(Error::InvalidPoS);
+                }
+            }
+            ProtocolVersion::V1 => {
+                if self.size != 0
+                    || (self.pool_public_key.is_some() && self.pool_contract_puzzle_hash.is_some())
+                {
+                    return Err(Error::InvalidPoS);
+                }
+                // A v2 proof packs 128 k-bit values into exactly 16 * k bytes.
+                let len = self.proof.len();
+                if !len.is_multiple_of(16) || u8::try_from(len / 16).is_err() {
+                    return Err(Error::InvalidPoS);
+                }
+                // V2 proof hashing commits to the quality string.
+                self.quality_string().ok_or(Error::InvalidPoS)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn compute_plot_id(&self) -> Bytes32 {
         match self.version {
             ProtocolVersion::V0 => {
