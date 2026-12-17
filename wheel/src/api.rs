@@ -66,7 +66,7 @@ use pyo3::types::PyTuple;
 use pyo3::types::{PyBytes, PyDict};
 use pyo3::types::{PyList, PySequence};
 use pyo3::wrap_pyfunction;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use std::iter::zip;
 use std::time::{Duration, Instant};
@@ -783,8 +783,11 @@ pub struct Prover(chia_pos2::Prover);
 #[pymethods]
 impl Prover {
     #[new]
-    pub fn new(plot_path: &str) -> PyResult<Self> {
-        Ok(Self(chia_pos2::Prover::new(Path::new(plot_path))?))
+    pub fn new(py: Python<'_>, plot_path: &str) -> PyResult<Self> {
+        // The harvester loads plots on a thread pool, and reading the header
+        // is disk I/O. Release the GIL so that loads run in parallel.
+        let plot_path = PathBuf::from(plot_path);
+        Ok(Self(py.detach(|| chia_pos2::Prover::new(&plot_path))?))
     }
 
     pub fn get_qualities_for_challenge(
