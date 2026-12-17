@@ -7,6 +7,7 @@ from pathlib import Path
 
 from chia_rs import (
     G1Element,
+    ProofOfSpace,
     Prover,
     compute_plot_group_id_v2,
     compute_plot_id_v2,
@@ -175,6 +176,29 @@ def test_validate_proof_v2_wrong_plot_index(name: str) -> None:
     plot_group_id = compute_plot_group_id_v2(strength, PLOT_PK, pool_pk, contract_ph)
     challenge = bytes32.fromhex(challenge_hex)
     proof = bytes.fromhex(proof_hex)
+
+    pos = ProofOfSpace(
+        challenge,
+        pool_pk,
+        contract_ph,
+        PLOT_PK,
+        uint8(1),
+        plot_index,
+        meta_group,
+        strength,
+        uint8(0),
+        proof,
+    )
+    fields = pos.to_json_dict()
+    del fields["pool_public_key" if pool_pk is None else "pool_contract_puzzle_hash"]
+    for field in ("plot_index", "meta_group"):
+        if fields[field] == 0:
+            del fields[field]
+    decoded = ProofOfSpace.from_json_dict(fields)
+    assert decoded == pos
+    assert decoded.get_hash() == pos.get_hash()
+    with pytest.raises(ValueError, match="Invalid ProofOfSpace"):
+        ProofOfSpace.from_json_dict({**fields, "size": 22})
 
     assert validate_proof_v2(
         plot_group_id, plot_index, 22, strength, meta_group, challenge, proof

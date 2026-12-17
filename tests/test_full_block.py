@@ -3,6 +3,8 @@ from __future__ import annotations
 import struct
 from typing import Optional
 
+import pytest
+
 from chia_rs.sized_ints import uint8, uint16, uint32, uint64, uint128
 from chia_rs.sized_bytes import bytes32
 
@@ -17,6 +19,7 @@ from chia_rs import (
     ProofOfSpace,
     Program,
     RewardChainBlock,
+    UnfinishedBlock,
     VDFInfo,
     VDFProof,
 )
@@ -116,6 +119,135 @@ def make_full_block_v1(
         generator_buffer,
         uint8(1),
     )
+
+
+def as_unfinished(block: FullBlock) -> UnfinishedBlock:
+    return UnfinishedBlock(
+        block.finished_sub_slots,
+        block.reward_chain_block.get_unfinished(),
+        block.challenge_chain_sp_proof,
+        block.reward_chain_sp_proof,
+        block.foliage,
+        block.foliage_transaction_block,
+        block.transactions_info,
+        block.transactions_generator,
+        block.transactions_generator_ref_list,
+        block.transactions_generator_buffer,
+        block.version,
+    )
+
+
+@pytest.mark.parametrize(
+    ("block", "omitted"),
+    [
+        (
+            make_full_block_v0(Program.fromhex("80"), [uint32(42)]),
+            ("transactions_generator_buffer",),
+        ),
+        (
+            make_full_block_v1(b"\x80"),
+            ("transactions_generator", "transactions_generator_ref_list"),
+        ),
+    ],
+)
+def test_json_omitted_generator_fields(
+    block: FullBlock, omitted: tuple[str, ...]
+) -> None:
+    fields = block.to_json_dict()
+    for key in omitted:
+        del fields[key]
+    assert FullBlock.from_json_dict(fields) == block
+
+
+def test_missing_json_versions_default_to_v0() -> None:
+    block = make_full_block_v0()
+    for obj in (block, as_unfinished(block), block.reward_chain_block.proof_of_space):
+        fields = obj.to_json_dict()
+        del fields["version"]
+        proof = fields
+        if isinstance(obj, (FullBlock, UnfinishedBlock)):
+            proof = fields["reward_chain_block"]["proof_of_space"]
+            del proof["version"]
+        for key in ("plot_index", "meta_group", "strength"):
+            del proof[key]
+        assert type(obj).from_json_dict(fields) == obj
+        with pytest.raises(TypeError):
+            type(obj).from_json_dict({**fields, "version": None})
+
+
+@pytest.mark.parametrize("version", [uint8(2), uint8(255)])
+def test_reject_unknown_protocol_version(version: uint8) -> None:
+    block = make_full_block_v0()
+    proof = block.reward_chain_block.proof_of_space
+    for obj in (block, as_unfinished(block), proof):
+        fields = obj.to_json_dict()
+        constructor_args = {key: getattr(obj, key) for key in fields}
+        with pytest.raises(ValueError):
+            type(obj)(**{**constructor_args, "version": version})
+        with pytest.raises(ValueError):
+            obj.replace(version=version)
+        with pytest.raises(ValueError):
+            type(obj).from_json_dict({**fields, "version": version})
+
+    fields = block.to_json_dict()
+    fields["reward_chain_block"]["proof_of_space"]["version"] = version
+    with pytest.raises(ValueError):
+        FullBlock.from_json_dict(fields)
+
+
+@pytest.mark.parametrize("version", [None, 0])
+def test_json_v0_rejects_generator_buffer(version: Optional[int]) -> None:
+    block = make_full_block_v1(b"")
+    for obj in (block, as_unfinished(block)):
+        fields = obj.to_json_dict()
+        del fields["transactions_generator"]
+        del fields["transactions_generator_ref_list"]
+        if version is None:
+            del fields["version"]
+        else:
+            fields["version"] = version
+        with pytest.raises(ValueError, match="transactions_generator_buffer"):
+            type(obj).from_json_dict(fields)
+
+
+@pytest.mark.parametrize("generator, refs", [("0x80", []), (None, [42])])
+def test_json_v1_rejects_legacy_generator_fields(
+    generator: Optional[str], refs: list[int]
+) -> None:
+    block = make_full_block_v1()
+    for obj in (block, as_unfinished(block)):
+        fields = obj.to_json_dict()
+        fields.update(
+            transactions_generator=generator, transactions_generator_ref_list=refs
+        )
+        with pytest.raises(ValueError, match="transactions_generator"):
+            type(obj).from_json_dict(fields)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"pool_public_key": None},
+        {"plot_index": 1},
+        {"meta_group": 1},
+        {"strength": 1},
+        {"version": 1, "size": 0, "pool_public_key": None},
+        {"version": 1, "size": 0, "pool_contract_puzzle_hash": "0x" + "00" * 32},
+        {"version": 1, "size": 0, "strength": 2},  # invalid proof length
+        {"version": 1, "size": 0, "strength": 2, "proof": "0x" + "00" * 16},
+    ],
+)
+def test_json_rejects_invalid_proof_fields(updates: dict[str, object]) -> None:
+    fields = make_full_block_v0().to_json_dict()
+    proof = fields["reward_chain_block"]["proof_of_space"]
+    proof.update(updates)
+    for key in ("pool_public_key", "pool_contract_puzzle_hash"):
+        if proof[key] is None:
+            del proof[key]
+    with pytest.raises(ValueError, match="Invalid ProofOfSpace"):
+        ProofOfSpace.from_json_dict(proof)
+    with pytest.raises(ValueError, match="Invalid ProofOfSpace"):
+        FullBlock.from_json_dict(fields)
 
 
 def test_v0_no_generator_roundtrip() -> None:

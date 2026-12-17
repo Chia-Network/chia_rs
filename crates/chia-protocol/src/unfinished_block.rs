@@ -5,6 +5,7 @@ use crate::Bytes;
 use crate::Bytes32;
 use crate::EndOfSubSlotBundle;
 use crate::Program;
+use crate::ProtocolVersion;
 use crate::RewardChainBlockUnfinished;
 use crate::VDFProof;
 use crate::{Foliage, FoliageTransactionBlock, TransactionsInfo};
@@ -18,6 +19,7 @@ use std::io::Cursor;
 // bytes (like Bytes) instead of a self-describing CLVM Program, and
 // transactions_generator_ref_list is omitted entirely.
 #[streamable(no_streamable)]
+#[cfg_attr(feature = "py-bindings", py_json_validate)]
 pub struct UnfinishedBlock {
     // Full block, without the final VDFs
     finished_sub_slots: Vec<EndOfSubSlotBundle>, // If first sb
@@ -27,16 +29,21 @@ pub struct UnfinishedBlock {
     foliage: Foliage,                            // Reward chain foliage data
     foliage_transaction_block: Option<Box<FoliageTransactionBlock>>, // Reward chain foliage data (tx block)
     transactions_info: Option<Box<TransactionsInfo>>, // Reward chain foliage data (tx block additional)
-    transactions_generator: Option<Program>,          // Program that generates transactions
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
+    transactions_generator: Option<Program>, // Program that generates transactions
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     transactions_generator_ref_list: Vec<u32>, // List of block heights of previous generators referenced in this block
 
     // Raw generator bytes, only used when version == 1. Mutually exclusive
     // with transactions_generator and transactions_generator_ref_list.
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
     transactions_generator_buffer: Option<Bytes>,
 
     // 0 = legacy format (Program serialization + ref_list)
     // 1 = raw bytes format (length-prefixed bytes, ref_list omitted)
-    version: u8,
+    #[cfg_attr(feature = "py-bindings", py_json_default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    version: ProtocolVersion,
 }
 
 impl Streamable for UnfinishedBlock {
@@ -49,11 +56,12 @@ impl Streamable for UnfinishedBlock {
         self.foliage_transaction_block.update_digest(digest);
         self.transactions_info.update_digest(digest);
 
-        if self.version == 0 {
-            self.transactions_generator.update_digest(digest);
-            self.transactions_generator_ref_list.update_digest(digest);
-        } else if self.version == 1 {
-            match &self.transactions_generator_buffer {
+        match self.version {
+            ProtocolVersion::V0 => {
+                self.transactions_generator.update_digest(digest);
+                self.transactions_generator_ref_list.update_digest(digest);
+            }
+            ProtocolVersion::V1 => match &self.transactions_generator_buffer {
                 None => {
                     0b10_u8.update_digest(digest);
                 }
@@ -61,9 +69,7 @@ impl Streamable for UnfinishedBlock {
                     0b11_u8.update_digest(digest);
                     buf.update_digest(digest);
                 }
-            }
-        } else {
-            digest.update(b"invalid-unfinished-block-version");
+            },
         }
     }
 
@@ -76,11 +82,12 @@ impl Streamable for UnfinishedBlock {
         self.foliage_transaction_block.stream(out)?;
         self.transactions_info.stream(out)?;
 
-        if self.version == 0 {
-            self.transactions_generator.stream(out)?;
-            self.transactions_generator_ref_list.stream(out)?;
-        } else if self.version == 1 {
-            match &self.transactions_generator_buffer {
+        match self.version {
+            ProtocolVersion::V0 => {
+                self.transactions_generator.stream(out)?;
+                self.transactions_generator_ref_list.stream(out)?;
+            }
+            ProtocolVersion::V1 => match &self.transactions_generator_buffer {
                 None => {
                     0b10_u8.stream(out)?;
                 }
@@ -88,9 +95,7 @@ impl Streamable for UnfinishedBlock {
                     0b11_u8.stream(out)?;
                     buf.stream(out)?;
                 }
-            }
-        } else {
-            return Err(Error::InvalidUnfinishedBlock);
+            },
         }
         Ok(())
     }
@@ -108,58 +113,59 @@ impl Streamable for UnfinishedBlock {
             <Option<Box<TransactionsInfo>> as Streamable>::parse::<TRUSTED>(input)?;
 
         let prefix = <u8 as Streamable>::parse::<TRUSTED>(input)?;
-        let version = prefix >> 1;
+        let version =
+            ProtocolVersion::try_from(prefix >> 1).map_err(|_| Error::InvalidUnfinishedBlock)?;
         let has_generator = (prefix & 1) != 0;
 
-        if version == 0 {
-            let transactions_generator = if has_generator {
-                Some(<Program as Streamable>::parse::<TRUSTED>(input)?)
-            } else {
-                None
-            };
-            let transactions_generator_ref_list =
-                <Vec<u32> as Streamable>::parse::<TRUSTED>(input)?;
-
-            Ok(UnfinishedBlock {
-                finished_sub_slots,
-                reward_chain_block,
-                challenge_chain_sp_proof,
-                reward_chain_sp_proof,
-                foliage,
-                foliage_transaction_block,
-                transactions_info,
-                transactions_generator,
-                transactions_generator_ref_list,
-                transactions_generator_buffer: None,
-                version,
-            })
-        } else if version == 1 {
-            let transactions_generator_buffer = if has_generator {
-                Some(<Bytes as Streamable>::parse::<TRUSTED>(input)?)
-            } else {
-                None
-            };
-
-            Ok(UnfinishedBlock {
-                finished_sub_slots,
-                reward_chain_block,
-                challenge_chain_sp_proof,
-                reward_chain_sp_proof,
-                foliage,
-                foliage_transaction_block,
-                transactions_info,
-                transactions_generator: None,
-                transactions_generator_ref_list: vec![],
-                transactions_generator_buffer,
-                version,
-            })
-        } else {
-            Err(Error::InvalidUnfinishedBlock)
-        }
+        let (
+            transactions_generator,
+            transactions_generator_ref_list,
+            transactions_generator_buffer,
+        ) = match version {
+            ProtocolVersion::V0 => {
+                let generator = if has_generator {
+                    Some(Program::parse::<TRUSTED>(input)?)
+                } else {
+                    None
+                };
+                (generator, Vec::<u32>::parse::<TRUSTED>(input)?, None)
+            }
+            ProtocolVersion::V1 => {
+                let buffer = if has_generator {
+                    Some(Bytes::parse::<TRUSTED>(input)?)
+                } else {
+                    None
+                };
+                (None, vec![], buffer)
+            }
+        };
+        Ok(Self {
+            finished_sub_slots,
+            reward_chain_block,
+            challenge_chain_sp_proof,
+            reward_chain_sp_proof,
+            foliage,
+            foliage_transaction_block,
+            transactions_info,
+            transactions_generator,
+            transactions_generator_ref_list,
+            transactions_generator_buffer,
+            version,
+        })
     }
 }
 
 impl UnfinishedBlock {
+    #[cfg(feature = "py-bindings")]
+    fn validate(&self) -> Result<()> {
+        crate::fullblock::validate_generator_fields(
+            self.version,
+            self.transactions_generator.as_ref(),
+            &self.transactions_generator_ref_list,
+            self.transactions_generator_buffer.as_ref(),
+        )
+    }
+
     pub fn prev_header_hash(&self) -> Bytes32 {
         self.foliage.prev_block_hash
     }
@@ -222,7 +228,7 @@ mod tests {
             Some(Box::new(G1Element::default())),
             None,
             G1Element::default(),
-            0,
+            ProtocolVersion::V0,
             0,
             0,
             0,
@@ -275,7 +281,7 @@ mod tests {
             generator,
             ref_list,
             None,
-            0,
+            ProtocolVersion::V0,
         )
     }
 
@@ -291,8 +297,20 @@ mod tests {
             None,
             vec![],
             buffer.map(Bytes::from),
-            1,
+            ProtocolVersion::V1,
         )
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn missing_json_version_defaults_to_v0() {
+        let block = make_v0_block(Some(Program::from(vec![0x80])), vec![42]);
+        let mut fields = serde_json::to_value(&block).unwrap();
+        fields.as_object_mut().unwrap().remove("version");
+        assert_eq!(
+            serde_json::from_value::<UnfinishedBlock>(fields).unwrap(),
+            block
+        );
     }
 
     #[test]
@@ -301,7 +319,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = UnfinishedBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 0);
+        assert_eq!(block2.version, ProtocolVersion::V0);
         assert!(block2.transactions_generator.is_none());
         assert!(block2.transactions_generator_ref_list.is_empty());
         assert!(block2.transactions_generator_buffer.is_none());
@@ -315,7 +333,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = UnfinishedBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 0);
+        assert_eq!(block2.version, ProtocolVersion::V0);
         assert_eq!(
             block2.transactions_generator.as_ref().unwrap().as_ref(),
             generator.as_ref()
@@ -331,7 +349,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = UnfinishedBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 1);
+        assert_eq!(block2.version, ProtocolVersion::V1);
         assert!(block2.transactions_generator.is_none());
         assert!(block2.transactions_generator_ref_list.is_empty());
         assert!(block2.transactions_generator_buffer.is_none());
@@ -345,7 +363,7 @@ mod tests {
         let buf = block.to_bytes().unwrap();
         let block2 = UnfinishedBlock::parse::<false>(&mut Cursor::new(&buf)).unwrap();
 
-        assert_eq!(block2.version, 1);
+        assert_eq!(block2.version, ProtocolVersion::V1);
         assert!(block2.transactions_generator.is_none());
         assert!(block2.transactions_generator_ref_list.is_empty());
         assert_eq!(

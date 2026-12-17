@@ -91,7 +91,7 @@ pub fn py_streamable_macro(input: proc_macro::TokenStream) -> proc_macro::TokenS
                     type Output = pyo3::Bound<'py, Self::Target>;
                     type Error = std::convert::Infallible;
 
-                    fn into_pyobject(self, py: pyo3::Python<'py>) -> Result<Self::Output, Self::Error> {
+                    fn into_pyobject(self, py: pyo3::Python<'py>) -> ::core::result::Result<Self::Output, Self::Error> {
                         Ok(pyo3::IntoPyObject::into_pyobject(self as u8, py)?
                             .clone()
                             .into_any())
@@ -488,7 +488,12 @@ pub fn py_streamable_macro(input: proc_macro::TokenStream) -> proc_macro::TokenS
 }
 
 /// Mark a named field with `#[py_json_default]` to use its Rust default when the key is absent.
-#[proc_macro_derive(PyJsonDict, attributes(py_uppercase, py_json_default))]
+/// Mark a named struct with `#[py_json_validate]` to call its `validate()` method
+/// after decoding all fields, including when the struct is nested in another object.
+#[proc_macro_derive(
+    PyJsonDict,
+    attributes(py_uppercase, py_json_default, py_json_validate)
+)]
 pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let found_crate = crate_name("chia-traits").expect("chia-traits is present in `Cargo.toml`");
 
@@ -511,6 +516,19 @@ pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenSt
         }
     }
 
+    let validate = if let Some(attr) = attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("py_json_validate"))
+    {
+        if !matches!(&data, syn::Data::Struct(s) if matches!(s.fields, syn::Fields::Named(_))) {
+            return syn::Error::new_spanned(attr, "#[py_json_validate] requires a named struct")
+                .into_compile_error()
+                .into();
+        }
+        Some(quote!(value.validate()?;))
+    } else {
+        None
+    };
     let fields = match data {
         syn::Data::Struct(s) => s.fields,
         syn::Data::Enum(_) => {
@@ -576,9 +594,11 @@ pub fn py_json_dict_macro(input: proc_macro::TokenStream) -> proc_macro::TokenSt
                 impl #crate_name::from_json_dict::FromJsonDict for #ident {
                     fn from_json_dict(o: &pyo3::Bound<pyo3::PyAny>) -> pyo3::PyResult<Self> {
                         use pyo3::prelude::PyAnyMethods;
-                        Ok(Self{
+                        let value = Self {
                             #(#fnames: #field_decoders,)*
-                        })
+                        };
+                        #validate
+                        Ok(value)
                     }
                 }
             });

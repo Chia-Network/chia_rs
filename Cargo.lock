@@ -462,6 +462,7 @@ version = "0.56.1"
 dependencies = [
  "anyhow",
  "arbitrary",
+ "bincode",
  "chia-bls 0.56.1",
  "chia-pos2",
  "chia-serde",
