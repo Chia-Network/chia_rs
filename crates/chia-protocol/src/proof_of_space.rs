@@ -11,7 +11,7 @@ use std::io::Cursor;
 // is set or not. Only 1 bit out of 8 are used. The byte prefix for
 // pool_contract_puzzle_hash is used to indicate whether this is a v1 or v2
 // proof.
-#[streamable(no_streamable)]
+#[streamable(no_streamable, no_arbitrary)]
 #[cfg_attr(feature = "py-bindings", py_json_validate)]
 pub struct ProofOfSpace {
     challenge: Bytes32,
@@ -41,6 +41,37 @@ pub struct ProofOfSpace {
     size: u8,
 
     proof: Bytes,
+}
+
+#[cfg(feature = "arbitrary")]
+impl<'a> arbitrary::Arbitrary<'a> for ProofOfSpace {
+    fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
+        let version = u.arbitrary()?;
+        let pool_public_key: Option<Box<G1Element>> = u.arbitrary()?;
+        let (pool_contract_puzzle_hash, plot_index, meta_group, strength, size) = match version {
+            ProtocolVersion::V0 => (u.arbitrary()?, 0, 0, 0, u.arbitrary()?),
+            ProtocolVersion::V1 => {
+                let contract = if pool_public_key.is_none() {
+                    Some(u.arbitrary()?)
+                } else {
+                    None
+                };
+                (contract, u.arbitrary()?, u.arbitrary()?, u.arbitrary()?, 0)
+            }
+        };
+        Ok(Self {
+            challenge: u.arbitrary()?,
+            pool_public_key,
+            pool_contract_puzzle_hash,
+            plot_public_key: u.arbitrary()?,
+            version,
+            plot_index,
+            meta_group,
+            strength,
+            size,
+            proof: u.arbitrary()?,
+        })
+    }
 }
 
 #[cfg(feature = "py-bindings")]

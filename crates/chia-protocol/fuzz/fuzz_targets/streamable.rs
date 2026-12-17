@@ -1,11 +1,12 @@
 #![no_main]
 use arbitrary::{Arbitrary, Unstructured};
 use chia_protocol::*;
+use chia_protocol_fuzz::HasWitness;
 use chia_sha2::Sha256;
 use chia_traits::Streamable;
 use libfuzzer_sys::fuzz_target;
 
-pub fn test_streamable<T: Streamable + std::fmt::Debug + PartialEq>(obj: &T) {
+fn test_streamable<T: Streamable + HasWitness + std::fmt::Debug + PartialEq>(obj: &T) {
     let bytes = obj.to_bytes().unwrap();
     let Ok(obj2) = T::from_bytes(&bytes) else {
         panic!(
@@ -19,10 +20,11 @@ pub fn test_streamable<T: Streamable + std::fmt::Debug + PartialEq>(obj: &T) {
     let obj3 = T::from_bytes_unchecked(&bytes).unwrap();
     assert_eq!(obj, &obj3);
 
-    let mut ctx = Sha256::new();
-    ctx.update(&bytes);
-    let expect_hash: [u8; 32] = ctx.finalize();
-    assert_eq!(obj.hash(), expect_hash);
+    if !obj.has_witness() {
+        let mut ctx = Sha256::new();
+        ctx.update(&bytes);
+        assert_eq!(obj.hash(), ctx.finalize(), "{}", std::any::type_name::<T>());
+    }
 
     // make sure input too large is an error
     let mut corrupt_bytes = bytes.clone();
@@ -41,9 +43,12 @@ pub fn test_streamable<T: Streamable + std::fmt::Debug + PartialEq>(obj: &T) {
         );
     }
 }
-fn test<'a, T: Arbitrary<'a> + Streamable + std::fmt::Debug + PartialEq>(data: &'a [u8]) {
+
+fn test<'a, T: Arbitrary<'a> + Streamable + HasWitness + std::fmt::Debug + PartialEq>(
+    data: &'a [u8],
+) {
     let mut u = Unstructured::new(data);
-    let obj = <T as Arbitrary<'a>>::arbitrary(&mut u).unwrap();
+    let obj = T::arbitrary(&mut u).unwrap();
     test_streamable(&obj);
 
     // ensure parsing from garbage bytes doesn't crash or panic
