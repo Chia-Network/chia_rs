@@ -23,6 +23,7 @@ use chia_consensus::spendbundle_conditions::get_conditions_from_spendbundle;
 use chia_consensus::spendbundle_validation::{
     get_flags_for_height_and_constants, validate_clvm_and_signature,
 };
+use chia_consensus::vdf;
 use chia_protocol::{
     BlockRecord, Bytes32, ChallengeBlockInfo, ChallengeChainSubSlot, ClassgroupElement, Coin,
     CoinRecord, CoinSpend, CoinState, CoinStateFilters, CoinStateUpdate, EndOfSubSlotBundle,
@@ -919,8 +920,40 @@ pub fn quality_string_from_proof(
     )
 }
 
+#[pyfunction]
+fn create_vdf_discriminant(
+    py: Python<'_>,
+    challenge: Bytes32,
+    size_bits: u16,
+) -> Option<chia_protocol::Bytes> {
+    py.detach(|| vdf::create_vdf_discriminant(&challenge, size_bits).map(Into::into))
+}
+
+#[pyfunction]
+fn verify_vdf(
+    py: Python<'_>,
+    discriminant: chia_protocol::Bytes,
+    input: &ClassgroupElement,
+    output_and_witness: chia_protocol::Bytes,
+    iterations: u64,
+    witness_type: u8,
+) -> bool {
+    py.detach(|| {
+        vdf::verify_vdf(
+            discriminant.as_ref(),
+            input,
+            output_and_witness.as_ref(),
+            iterations,
+            witness_type,
+        )
+    })
+}
+
 #[pymodule]
 pub fn chia_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(create_vdf_discriminant, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_vdf, m)?)?;
+
     // generator functions
     m.add_function(wrap_pyfunction!(run_block_generator, m)?)?;
     m.add_function(wrap_pyfunction!(run_block_generator2, m)?)?;
