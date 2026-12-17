@@ -48,14 +48,11 @@ fn test<'a, T: Arbitrary<'a> + Streamable + HasWitness + std::fmt::Debug + Parti
     data: &'a [u8],
 ) {
     let mut u = Unstructured::new(data);
-    if let Ok(obj) = T::arbitrary(&mut u) {
-        test_streamable(&obj);
-    }
+    let obj = T::arbitrary(&mut u).unwrap();
+    test_streamable(&obj);
 
-    // Parsing arbitrary bytes does not validate witnesses (e.g. a v2 proof of space).
-    if let Ok(obj) = T::from_bytes(data)
-        && !obj.has_witness()
-    {
+    // ensure parsing from garbage bytes doesn't crash or panic
+    if let Ok(obj) = T::from_bytes(data) {
         let _ = obj.hash();
     }
 }
