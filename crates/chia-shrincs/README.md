@@ -121,9 +121,14 @@ lower tree on demand.
 
 ## Signing
 
-Reserve each index at most once per depth and private seed, including across
-restarts and concurrent signers. The caller tracks usage. Retire the public
-key when all indices are used. For retries, resend the saved signature.
+**Never reuse a leaf index for the same private seed and tree depth, even
+for the same message.** Each index selects a one-time WOTS+C signing key.
+Signing is randomized, so a second signature can reveal additional hash chain
+values and let an attacker forge signatures without knowing the private seed.
+
+The signer does not track usage. Record each index as used before signing
+and keep that record across restarts and concurrent signers. For retries,
+resend the saved signature. Retire the public key when all indices are used.
 
 For one level, sign the message at leaf i given by the single index byte.
 For two levels, split the index into high and low bytes. Sign the message

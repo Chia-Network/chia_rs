@@ -28,7 +28,10 @@ impl Signer {
         Self::generate()
     }
 
-    /// The 16-byte private seed.
+    /// The 16-byte seed is the signer's complete private key. Keep it secret.
+    ///
+    /// Anyone with the seed can restore the signer with ShrincsSigner(seed) and sign
+    /// messages. Store the leaf allocations for each depth alongside the seed.
     #[getter(seed)]
     fn py_seed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         chia_traits::sized_bytes_to_python(py, self.seed())
@@ -42,7 +45,15 @@ impl Signer {
         chia_traits::sized_bytes_to_python(py, &key)
     }
 
-    /// Sign with a leaf index reserved by the caller. Use each index once per seed and depth.
+    /// Sign a message using an unused leaf index.
+    ///
+    /// Never reuse an index for the same seed and tree depth (levels), even for
+    /// the same message. Each index selects a one-time signing key. Signing is
+    /// randomized, so a second signature can reveal additional hash chain values
+    /// and let an attacker forge signatures without knowing the seed.
+    ///
+    /// The signer does not track usage. Record the index as used before signing,
+    /// across all signers and restarts. For retries, resend the saved signature.
     #[pyo3(name = "sign")]
     fn py_sign(
         &self,

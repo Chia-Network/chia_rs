@@ -139,7 +139,11 @@ pub enum Levels {
     Two,
 }
 
-/// The variant selects the depth and limits the index to that depth's range.
+/// The tree depth and public index of a one-time signing key.
+///
+/// **Never reuse a leaf with the same private seed.** Reuse can expose more
+/// of the one-time key and allow an attacker to forge signatures.
+/// `Leaf::One(i)` and `Leaf::Two(i)` select independent keys.
 #[derive(Clone, Copy)]
 pub enum Leaf {
     One(u8),
@@ -243,8 +247,10 @@ impl Signer {
         }
     }
 
-    /// The private seed for restoring this signer with [`Self::from_seed`].
-    /// Keep it secret and persist the leaf allocations for each depth alongside it.
+    /// The 16-byte seed is the signer's complete private key. Keep it secret.
+    ///
+    /// Anyone with the seed can restore the signer with [`Self::from_seed`] and sign
+    /// messages. Store the leaf allocations for each depth alongside the seed.
     pub fn seed(&self) -> &PrivateKey {
         &self.seed
     }
@@ -273,7 +279,14 @@ impl Signer {
         key
     }
 
-    /// Reserve each leaf once per depth and private seed. Reuse is not detected.
+    /// Sign a message with an unused [`Leaf`].
+    ///
+    /// **Never reuse a leaf with the same private seed, even for the same message.**
+    /// Signing is randomized, so a second signature can reveal additional hash
+    /// chain values and let an attacker forge signatures without knowing the seed.
+    ///
+    /// The signer does not track usage. Record the leaf as used before signing,
+    /// across all signers and restarts. For retries, resend the saved signature.
     pub fn sign(&self, leaf: Leaf, message: &[u8]) -> Result<Signature, SignError> {
         self.sign_from(leaf, message, rand::random())
     }
