@@ -260,7 +260,7 @@ pub fn verify(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool {
     let root = key[N..].try_into().unwrap();
     let recovered = match signature.len() {
         ONE_BYTES => recover(
-            Hashes::new(seed, 0, 0),
+            &Hashes::new(seed, 0, 0),
             signature[0],
             root,
             message,
@@ -270,18 +270,23 @@ pub fn verify(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool {
             let high = signature[0];
             let low = signature[1];
             let (lower, upper) = signature[2..].split_at(PROOF);
-            let Some(child) = recover(Hashes::new(seed, 0, high.into()), low, root, message, lower)
-            else {
+            let Some(child) = recover(
+                &Hashes::new(seed, 0, high.into()),
+                low,
+                root,
+                message,
+                lower,
+            ) else {
                 return false;
             };
-            recover(Hashes::new(seed, 1, 0), high, root, &child, upper)
+            recover(&Hashes::new(seed, 1, 0), high, root, &child, upper)
         }
         _ => return false,
     };
     recovered.as_ref() == Some(root)
 }
 
-fn recover(hashes: Hashes, index: u8, root: &Node, message: &[u8], proof: &[u8]) -> Option<Node> {
+fn recover(hashes: &Hashes, index: u8, root: &Node, message: &[u8], proof: &[u8]) -> Option<Node> {
     let digits = hashes.digits(index, root, message, &proof[..2])?;
     let (values, path) = proof[2..].split_at(CHAINS * N);
     let mut chains = [[0; N]; CHAINS];
