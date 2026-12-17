@@ -276,6 +276,7 @@ dependencies = [
 name = "chia"
 version = "0.56.1"
 dependencies = [
+ "chia-bip158",
  "chia-bls 0.56.1",
  "chia-client",
  "chia-consensus",
@@ -290,6 +291,23 @@ dependencies = [
  "clvm-traits",
  "clvm-utils",
  "clvmr",
+]
+
+[[package]]
+name = "chia-bip158"
+version = "0.56.1"
+dependencies = [
+ "hex",
+ "rand 0.9.4",
+ "rand_chacha",
+]
+
+[[package]]
+name = "chia-bip158-fuzz"
+version = "0.56.1"
+dependencies = [
+ "chia-bip158",
+ "libfuzzer-sys",
 ]
 
 [[package]]
@@ -659,6 +677,7 @@ name = "chia_rs"
 version = "0.56.1"
 dependencies = [
  "bincode",
+ "chia-bip158",
  "chia-bls 0.56.1",
  "chia-client",
  "chia-consensus",

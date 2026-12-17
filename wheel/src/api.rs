@@ -1,3 +1,4 @@
+use crate::bip158::PyBIP158;
 use crate::error::map_pyerr;
 use crate::run_generator::{
     additions_and_removals, extract_buffers, generator_interned_vbytes_trusted, py_to_slice,
@@ -934,6 +935,7 @@ pub fn chia_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OwnedSpendBundleConditions>()?;
     m.add_class::<BlockBuilder>()?;
     m.add_class::<InternedBlockBuilder>()?;
+    m.add_class::<PyBIP158>()?;
     m.add(
         "ELIGIBLE_FOR_DEDUP",
         chia_consensus::conditions::ELIGIBLE_FOR_DEDUP,

@@ -1,3 +1,4 @@
+pub use chia_bip158 as bip158;
 pub use chia_bls as bls;
 pub use chia_client as client;
 pub use chia_consensus as consensus;
