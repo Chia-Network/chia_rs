@@ -4,7 +4,8 @@ use chia_consensus::consensus_constants::ConsensusConstants;
 use chia_consensus::consensus_constants::TEST_CONSTANTS;
 use chia_consensus::flags::ConsensusFlags;
 use chia_consensus::run_block_generator::{run_block_generator, run_block_generator2};
-use chia_protocol::{Bytes32, Coin};
+use chia_consensus::spendbundle_validation::get_flags_for_height_and_constants;
+use chia_protocol::{Bytes32, Coin, ProtocolVersion};
 use chia_tools::iterate_blocks;
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -92,6 +93,7 @@ const TESTNET11_CONSTANTS: ConsensusConstants = ConsensusConstants {
     sub_slot_iters_starting: 67_108_864,
     // forks activated from the beginning on testnet11
     hard_fork_height: 0,
+    hard_fork2_height: 5_086_000,
     soft_fork8_height: 3_755_000,
     soft_fork9_height: 3_924_000,
     plot_filter_128_height: 6_029_568,
@@ -195,6 +197,26 @@ features that are validated:
             );
             error_count.fetch_add(1, Ordering::Relaxed);
         }
+        // The block version is determined by the height of the last transaction
+        // block before the signage point. That's always lower than the block's
+        // own height, and by less than a sub-epoch. In between, both versions
+        // are possible.
+        let version_ok = match block.version {
+            ProtocolVersion::V0 => {
+                height
+                    < constants
+                        .hard_fork2_height
+                        .saturating_add(constants.sub_epoch_blocks)
+            }
+            ProtocolVersion::V1 => height > constants.hard_fork2_height,
+        };
+        if !version_ok {
+            println!(
+                "at height {height} unexpected block version {:?}, hard fork 2 height is {}",
+                block.version, constants.hard_fork2_height
+            );
+            error_count.fetch_add(1, Ordering::Relaxed);
+        }
         prev_hash = block.header_hash();
         prev_height = height as i64;
         if let Some(hth) = &height_to_hash {
@@ -270,7 +292,9 @@ features that are validated:
             }
             additions.remove(new_coin_id.as_slice());
         }
-        if block.transactions_generator.is_none() {
+        // as of hard fork 2, the generator is stored in
+        // transactions_generator_buffer. The two fields are mutually exclusive
+        if block.transactions_generator.is_none() && block.transactions_generator_buffer.is_none() {
             // this is not a transaction block
             // there should be no coins in the coin table spent at this height.
             if !removals.is_empty() {
@@ -303,10 +327,14 @@ features that are validated:
         let cnt = error_count.clone();
         pool.execute(move || {
                 let ti = block.transactions_info.as_ref().expect("transactions_info");
-                let generator = block
-                    .transactions_generator
-                    .as_ref()
-                    .expect("transactions_generator");
+                let generator: &[u8] = match (
+                    &block.transactions_generator,
+                    &block.transactions_generator_buffer,
+                ) {
+                    (Some(program), None) => program.as_ref(),
+                    (None, Some(buffer)) => buffer.as_ref(),
+                    _ => panic!("expected exactly one generator at height {height}"),
+                };
 
                 // after the hard fork, we run blocks without paying for the CLVM generator ROM
                 let block_runner = if height >= constants.hard_fork_height {
@@ -314,11 +342,19 @@ features that are validated:
                 } else {
                     run_block_generator
                 };
-                let flags = if args.skip_signature_validation {
+                let mut flags = if args.skip_signature_validation {
                         ConsensusFlags::DONT_VALIDATE_SIGNATURE
                     } else {
                         ConsensusFlags::empty()
                     };
+                // The version tells us whether the hard fork 2 rules apply to
+                // this block. The height doesn't, close to the activation.
+                if block.version == ProtocolVersion::V1 {
+                    flags |= get_flags_for_height_and_constants(
+                        height.max(constants.hard_fork2_height),
+                        constants,
+                    );
+                }
                 let (_a, conditions) = block_runner(
                     generator,
                     &block_refs,
